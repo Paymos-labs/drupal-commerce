@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.3.10] - 2026-11-29
+
+- chore: bundle Paymos PHP SDK v1.13.1
+- chore: rebuild canonical CMS package
+
 ## [1.3.9] - 2026-11-28
 
 - fix(drupal-commerce): re-read an accepted refund after a temporary read failure
