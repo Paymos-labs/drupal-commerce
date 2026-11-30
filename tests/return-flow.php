@@ -44,9 +44,12 @@ function paymos_native_return_flow(OrderInterface $order, bool $routes = TRUE): 
     $check($bridge->target(FALSE) === '/', 'missing session context');
     $bridge->remember($order, $source . $return, $source . $cancel);
     $check($bridge->target(FALSE) === $return, 'native success');
-    $check($bridge->target(FALSE) === '/', 'consumed context');
+    $check($bridge->target(FALSE) === $return, 'pending return context preserved while unpaid');
+    $bridge->clear();
+    $check($bridge->target(FALSE) === '/', 'cleared context');
     $bridge->remember($order, $return, $cancel);
     $check($bridge->target(TRUE) === $cancel, 'native cancellation');
+    $check($bridge->target(FALSE) === '/', 'cancel consumes context');
     $bridge->remember($order, $return . '?attempt=old', $cancel);
     $bridge->remember($order, $return . '?attempt=new', $cancel);
     $check($bridge->target(FALSE) === $return . '?attempt=new', 'latest native callback');
@@ -87,6 +90,7 @@ function paymos_native_return_flow(OrderInterface $order, bool $routes = TRUE): 
       $check($sub->getBasePath() === '/sub', 'native basepath fixture');
       $bridge->remember($order, '/sub' . $return, '/sub' . $cancel);
       $check($bridge->target(FALSE) === '/sub' . $return, 'basepath callback retained');
+      $bridge->clear();
       try {
         $bridge->remember($order, $return, $cancel);
         throw new LogicException('Callback outside store basepath accepted');

@@ -70,6 +70,11 @@ namespace Symfony\Component\DependencyInjection {
 }
 
 namespace {
+    error_reporting(E_ALL);
+    set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+        if (!(error_reporting() & $severity)) { return FALSE; }
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    });
     $root = dirname(__DIR__);
     $sdk = getenv('PAYMOS_SDK_SRC') ?: dirname($root) . '/php-sdk/src';
     spl_autoload_register(static function (string $class) use ($root, $sdk): void {

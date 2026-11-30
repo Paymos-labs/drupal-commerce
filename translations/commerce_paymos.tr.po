@@ -98,3 +98,63 @@ msgstr "Paymos iade talebi tamamlanamadı. Tekrar denemeden önce ödemeyi ve i�
 
 msgid "Copy these addresses once into Success URL and Fail URL in your existing Paymos project. They let the checkout’s Back to store link return the buyer to Drupal Commerce."
 msgstr "Bu adresleri mevcut Paymos projenizdeki Success URL ve Fail URL alanlarına bir kez kopyalayın. Ödeme sayfasındaki mağazaya dönüş bağlantısı müşteriyi Drupal Commerce’e yönlendirir."
+
+
+msgid "Paymos"
+msgstr "Paymos"
+
+
+msgid "Pay with stablecoins"
+msgstr "Stablecoin ile öde"
+
+
+msgid "Sandbox"
+msgstr "Sandbox"
+
+
+msgid "Live"
+msgstr "Canlı"
+
+
+msgid "Payment verification is pending. Wait a moment, then check again."
+msgstr "Ödeme doğrulaması henüz tamamlanmadı. Biraz bekleyip tekrar kontrol edin."
+
+
+msgid "Refund type"
+msgstr "İade türü"
+
+
+msgid "View on Paymos settings page"
+msgstr "Paymos ayarlar sayfasında görüntüle"
+
+
+msgid "Select either a full refund or an overpayment refund."
+msgstr "Tam iade veya fazla ödeme iadesi seçeneklerinden birini seçin."
+
+
+msgid "A refund request with a different mode is already in progress for this form."
+msgstr "Bu form için farklı bir modda devam eden bir iade talebi zaten var."
+
+
+msgid "Cannot disconnect Paymos while unresolved refund operations exist for this store."
+msgstr "Bu mağazada sonuçlanmamış iade işlemleri bulunduğu sürece Paymos bağlantısı kesilemez."
+
+
+msgid "Cannot uninstall Paymos while unresolved refund records exist in the database"
+msgstr "Veritabanında sonuçlanmamış iade kayıtları bulunduğu sürece Paymos kaldırılamaz"
+
+
+msgid "Finish pending Paymos payments before uninstalling this module"
+msgstr "Bu modülü kaldırmadan önce bekleyen Paymos ödemelerini tamamlayın"
+
+
+msgid "Disconnect the current Paymos project before connecting a different project."
+msgstr "Farklı bir proje bağlamadan önce mevcut Paymos projesinin bağlantısını kesin."
+
+
+msgid "Stored Paymos credentials cannot be used on this store URL or protocol. Reconnect the same project over HTTPS or disconnect Paymos first."
+msgstr "Kayıtlı Paymos kimlik bilgileri bu mağaza adresi veya protokolüyle kullanılamıyor. Aynı projeyi HTTPS üzerinden yeniden bağlayın ya da önce Paymos bağlantısını kesin."
+
+
+msgid "Retry or check status"
+msgstr "Tekrar dene veya durumu kontrol et"

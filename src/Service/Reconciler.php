@@ -16,7 +16,17 @@ final class Reconciler {
   }
   public function run(int $limit=10): int {
     $checked = 0;
-    foreach ($this->store->pending(0,min(50,max(1,$limit))) as $record) {
+    try {
+      $pending = $this->store->pending(0, min(50, max(1, $limit)));
+    }
+    catch (\Throwable $e) {
+      $this->logger->warning('Paymos invoice reconciliation queue could not be loaded.');
+      $pending = [];
+    }
+    foreach ($pending as $record) {
+      if (strtolower((string) ($record['status'] ?? '')) === 'cancelled') {
+        continue;
+      }
       try {
         // Rotate the queue even for awaiting_client, errors and missing bindings.
         // Older unresolved invoices must not disappear after a day of downtime.
@@ -29,7 +39,14 @@ final class Reconciler {
         $this->logger->warning('Paymos reconciliation failed for an unresolved invoice.');
       }
     }
-    if ($this->refunds !== NULL) { $checked += $this->refunds->run(); }
+    if ($this->refunds !== NULL) {
+      try {
+        $checked += $this->refunds->run();
+      }
+      catch (\Throwable $e) {
+        $this->logger->warning('Paymos refund reconciliation failed.');
+      }
+    }
     return $checked;
   }
 }

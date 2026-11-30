@@ -98,3 +98,63 @@ msgstr "No se pudo completar la solicitud de reembolso de Paymos. Revise el pago
 
 msgid "Copy these addresses once into Success URL and Fail URL in your existing Paymos project. They let the checkout’s Back to store link return the buyer to Drupal Commerce."
 msgstr "Copie estas direcciones en los campos Success URL y Fail URL de su proyecto de Paymos. El enlace para volver a la tienda de la página de pago llevará al comprador a Drupal Commerce."
+
+
+msgid "Paymos"
+msgstr "Paymos"
+
+
+msgid "Pay with stablecoins"
+msgstr "Pagar con stablecoins"
+
+
+msgid "Sandbox"
+msgstr "Sandbox"
+
+
+msgid "Live"
+msgstr "Producción"
+
+
+msgid "Payment verification is pending. Wait a moment, then check again."
+msgstr "La verificación del pago está pendiente. Espere un momento y vuelva a comprobarlo."
+
+
+msgid "Refund type"
+msgstr "Tipo de reembolso"
+
+
+msgid "View on Paymos settings page"
+msgstr "Ver en la página de configuración de Paymos"
+
+
+msgid "Select either a full refund or an overpayment refund."
+msgstr "Seleccione un reembolso completo o un reembolso por pago en exceso."
+
+
+msgid "A refund request with a different mode is already in progress for this form."
+msgstr "Ya hay en curso una solicitud de reembolso con un modo distinto para este formulario."
+
+
+msgid "Cannot disconnect Paymos while unresolved refund operations exist for this store."
+msgstr "No se puede desconectar Paymos mientras existan operaciones de reembolso sin resolver para esta tienda."
+
+
+msgid "Cannot uninstall Paymos while unresolved refund records exist in the database"
+msgstr "No se puede desinstalar Paymos mientras existan registros de reembolso sin resolver en la base de datos"
+
+
+msgid "Finish pending Paymos payments before uninstalling this module"
+msgstr "Finalice los pagos pendientes de Paymos antes de desinstalar este módulo"
+
+
+msgid "Disconnect the current Paymos project before connecting a different project."
+msgstr "Desconecte el proyecto actual de Paymos antes de conectar un proyecto distinto."
+
+
+msgid "Stored Paymos credentials cannot be used on this store URL or protocol. Reconnect the same project over HTTPS or disconnect Paymos first."
+msgstr "Las credenciales guardadas de Paymos no se pueden usar con esta URL o protocolo de la tienda. Vuelva a conectar el mismo proyecto por HTTPS o desconecte Paymos primero."
+
+
+msgid "Retry or check status"
+msgstr "Reintentar o comprobar estado"

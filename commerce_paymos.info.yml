@@ -6,5 +6,4 @@ core_version_requirement: ^10.3 || ^11
 interface translation project: commerce_paymos
 interface translation server pattern: translations/commerce_paymos.%language.po
 dependencies:
-  - commerce:commerce_payment
-  - drupal:locale
+  - commerce:commerce_payment (>=3.0)

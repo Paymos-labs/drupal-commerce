@@ -21,9 +21,9 @@
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-您也可以使用单独发布的手动 ZIP 安装包。将压缩包内的 `commerce_paymos` 目录解压到站点的 contributed modules 目录中。手动安装包在 `vendor/` 内已打包 `paymos/php-sdk` `1.11.0`（当 `Paymos\Client` 尚未通过全局自动加载时，由 `SdkBootstrap` 负责加载），因此请完整保留内置文件。安装完成后，在 Drupal 后台启用 Paymos 模块。
+您也可以使用单独发布的手动 ZIP 安装包。将压缩包内的 `commerce_paymos` 目录解压到站点的 contributed modules 目录中。手动安装包在 `vendor/` 内已打包 `paymos/php-sdk` `1.12.0+`（当 `Paymos\Client` 尚未通过全局自动加载时，由 `SdkBootstrap` 负责加载），因此请完整保留内置文件。安装完成后，在 Drupal 后台启用 Paymos 模块。
 
-如果站点同时使用手动 ZIP 包与其他 Composer 包全局加载的旧版 `paymos/php-sdk`，`CheckoutService` 会先检查 `method_exists(InvoicePresentation::class, 'normalizeProducts')`，并在不存在时安全回退为仅含金额（`amount-only`）的账单载荷，不会导致结账中断。
+如果站点同时使用手动 ZIP 包与其他 Composer 包全局加载的旧版 `paymos/php-sdk`（< `1.12.0`），Drupal 状态检查（`hook_requirements`）会提示 SDK 版本不兼容以便升级至 `paymos/php-sdk:^1.12.0`；同时 `CheckoutService` 会先检查 `method_exists(InvoicePresentation::class, 'normalizeProducts')`，并在不存在时安全回退为仅含金额（`amount-only`）的账单载荷，不会导致结账中断。
 
 更新模块后，请重建 Drupal 缓存：`drush --uri=https://your-store.example cache:rebuild`。
 
@@ -75,7 +75,7 @@ Cron 会分批对尚未完结的支付执行有界对账检查。即使支付 We
 
 ## 卸载模块
 
-只要店铺仍存在退款历史记录，在 `/admin/commerce/config/payment/paymos` 上断开 Paymos 连接的操作就会被拦截。只要数据库中仍存在退款记录或未完结的待处理 Paymos 支付，模块卸载就会被阻止（已完成的账单与 Webhook 事件记录不会阻止断开连接或卸载）。当不再有待处理支付或退款记录阻塞移除时，卸载模块会清除模块自有的加密凭据，同时完整保留原生 Drupal Commerce 支付记录。
+只要店铺仍存在未完结的正式环境退款操作，在 `/admin/commerce/config/payment/paymos` 上断开 Paymos 连接的操作就会被拦截。只要数据库中仍存在未完结的正式环境退款记录或待处理的 Paymos 支付，模块卸载就会被阻止（已完成/终态记录、Sandbox 测试记录、Webhook 事件记录以及过期废弃的结账草稿不会阻止断开连接或卸载）。当不再有待处理支付或未完结的正式环境退款记录阻塞移除时，卸载模块会清除模块自有的加密凭据，同时完整保留原生 Drupal Commerce 支付记录。
 
 ## 更多信息
 

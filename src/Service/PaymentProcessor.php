@@ -18,6 +18,16 @@ final class PaymentProcessor {
     $this->store = $store; $this->clients = $clients; $this->events = $events; $this->refunds = $refunds;
   }
 
+  public static function responseBody(int $status): string {
+    return match ($status) {
+      200 => 'OK',
+      400 => 'Invalid request',
+      401 => 'Unauthorized',
+      413 => 'Payload too large',
+      default => 'Retry',
+    };
+  }
+
   public function handle(string $body, string $signature, ?int $now = NULL): int {
     try {
       $secrets = [];
@@ -26,9 +36,13 @@ final class PaymentProcessor {
       }
       $match = (new MultiEnvironmentWebhookVerifier($secrets, $this->events))->process($signature, $body, $now);
       $event = $match->event();
-      if (strpos($event->type(),'withdrawal.') === 0 && $this->refunds !== NULL) {
-        $data = $event->toArray()['data'];
-        if (!empty($data['invoice_id'])) { $this->refunds->callback($data,$match->environment()); }
+      if (str_starts_with(strtolower($event->type()), 'withdrawal.') && $this->refunds !== NULL) {
+        $payload = $event->toArray();
+        $data = isset($payload['data']) && is_array($payload['data']) ? $payload['data'] : [];
+        if (!empty($data['invoice_id'])) { $this->refunds->callback($data, $match->environment()); }
+        if ($event->id() !== '' && !$this->store->isCommitted($event->id())) {
+          $this->store->commitEvent($event->id());
+        }
         return 200;
       }
       if (!$event->isInvoiceEvent()) { return 200; }
@@ -40,6 +54,10 @@ final class PaymentProcessor {
     catch (SignatureMismatchException|TimestampSkewException $e) { return 401; }
     catch (EventInProgressException|PaymentBusyException $e) { return 409; }
     catch (\InvalidArgumentException|\JsonException $e) { return 400; }
+    catch (\RuntimeException $e) {
+      if (str_starts_with($e->getMessage(), 'Webhook ')) { return 400; }
+      return 500;
+    }
     catch (\Throwable $e) { return 500; }
     finally { $this->events->releaseAll(); }
   }
@@ -62,45 +80,83 @@ final class PaymentProcessor {
     return $this->apply($record, $record['environment'], $event, TRUE) === 200;
   }
 
+  private function expectedBinding(array $record, string $environment): array {
+    return [
+      'invoice_id' => (string) ($record['invoice_id'] ?? ''),
+      'project_id' => (string) ($record['project_id'] ?? ''),
+      'external_order_id' => (string) ($record['external_order_id'] ?? ''),
+      'amount' => (string) ($record['amount'] ?? ''),
+      'currency' => (string) ($record['currency'] ?? ''),
+      'environment' => (string) ($record['environment'] ?? $environment),
+    ];
+  }
+
   private function apply(array $known, string $environment, WebhookEvent $event, bool $reconcile = FALSE): int {
     return $this->store->synchronized($known['order_id'], function () use ($known, $environment, $event, $reconcile): int {
-      return $this->store->transaction($known['order_id'], function () use ($known, $environment, $event, $reconcile): int {
-        $current = $this->store->load($known['order_id']);
-        $historicalRecord = $this->store->byInvoice($event->invoiceId());
-        if ($current !== NULL && ($current['invoice_id'] ?? '') !== $event->invoiceId()
-          && (isset($current['history'][$event->invoiceId()])
-            || ($historicalRecord !== NULL && ($historicalRecord['invoice_id'] ?? '') === $event->invoiceId()))) {
-          return $this->applyPrevious($current, $historicalRecord, $environment, $event);
-        }
-        $record = $current;
+      $current = $this->store->load($known['order_id']);
+      $historicalRecord = $this->store->byInvoice($event->invoiceId());
+      if ($current !== NULL && ($current['invoice_id'] ?? '') !== $event->invoiceId()
+        && (isset($current['history'][$event->invoiceId()])
+          || ($historicalRecord !== NULL && ($historicalRecord['invoice_id'] ?? '') === $event->invoiceId()))) {
+        return $this->applyPrevious($known['order_id'], $current, $historicalRecord, $environment, $event);
+      }
+      $record = $current;
+      if ($record === NULL || ($record['invoice_id'] ?? '') !== $event->invoiceId()
+        || $record['environment'] !== $environment || $record['project_id'] !== $event->projectId()
+        || $record['external_order_id'] !== $event->externalOrderId()) { return 409; }
+      $action = StatusMapper::invoiceAction($event->type(), $event->status());
+      $late = $action === StatusMapper::ACTION_NOTE_PAID_LATE;
+      $committed = $this->store->isCommitted($event->id());
+      // Old versions committed synthetic paid events even when no native payment existed.
+      if ($committed && !($reconcile && !empty($record['review']) && empty($record['credited'])
+        && $action === StatusMapper::ACTION_PAYMENT_COMPLETE)) { return 200; }
+
+      $requiresVerifyAction = in_array($action, [
+        StatusMapper::ACTION_PAYMENT_COMPLETE,
+        StatusMapper::ACTION_FAIL_ORDER,
+        StatusMapper::ACTION_CANCEL_ORDER,
+        StatusMapper::ACTION_NOTE_PAID_LATE,
+      ], TRUE);
+      $canShortCircuit = !empty($record['credited'])
+        || (!empty($record['review']) && in_array($record['status'], ['paid', 'paid_over'], TRUE)
+          && !$late && $action !== StatusMapper::ACTION_PAYMENT_COMPLETE)
+        || (!$late && in_array($record['status'], ['underpaid', 'expired', 'cancelled'], TRUE));
+
+      $verifiedExpected = NULL;
+      $verifiedInvoice = $event->toArray()['data'];
+      if (!$canShortCircuit && $requiresVerifyAction) {
+        // Perform outbound HTTPS reverse verification BEFORE opening any SQL transaction.
+        $config = $this->clients->configuration($environment);
+        if ($config['project_id'] !== $record['project_id']) { return 409; }
+        $verifiedExpected = $this->expectedBinding($record, $environment);
+        $result = (new InvoiceReverseVerifier($this->clients->create($environment)))->verify($event, $verifiedExpected);
+        if (!$result->isVerified()) { return 409; }
+        $verifiedInvoice = $result->invoice();
+      }
+
+      return $this->store->transaction($known['order_id'], function () use ($known, $environment, $event, $reconcile, $action, $late, $requiresVerifyAction, $verifiedExpected, $verifiedInvoice): int {
+        $record = $this->store->load($known['order_id']);
         if ($record === NULL || ($record['invoice_id'] ?? '') !== $event->invoiceId()
           || $record['environment'] !== $environment || $record['project_id'] !== $event->projectId()
           || $record['external_order_id'] !== $event->externalOrderId()) { return 409; }
-        $action = StatusMapper::invoiceAction($event->type(), $event->status());
-        $late = $action === StatusMapper::ACTION_NOTE_PAID_LATE;
         $committed = $this->store->isCommitted($event->id());
-        // Old versions committed synthetic paid events even when no native payment existed.
         if ($committed && !($reconcile && !empty($record['review']) && empty($record['credited'])
           && $action === StatusMapper::ACTION_PAYMENT_COMPLETE)) { return 200; }
         if (!empty($record['credited'])) {
-          $this->store->commitEvent($event->id());
+          if (!$committed) { $this->store->commitEvent($event->id()); }
           return 200;
         }
-        if (!empty($record['review']) && in_array($record['status'], ['paid','paid_over'], TRUE)
+        if (!empty($record['review']) && in_array($record['status'], ['paid', 'paid_over'], TRUE)
           && !$late && $action !== StatusMapper::ACTION_PAYMENT_COMPLETE) { return 200; }
-        if (!$late && in_array($record['status'], ['underpaid','expired','cancelled'], TRUE)) {
-          $this->store->commitEvent($event->id());
+        if (!$late && in_array($record['status'], ['underpaid', 'expired', 'cancelled'], TRUE)) {
+          if (!$committed) { $this->store->commitEvent($event->id()); }
           return 200;
         }
-        if (in_array($action, [StatusMapper::ACTION_PAYMENT_COMPLETE, StatusMapper::ACTION_FAIL_ORDER,
-          StatusMapper::ACTION_CANCEL_ORDER, StatusMapper::ACTION_NOTE_PAID_LATE], TRUE)) {
-          $config = $this->clients->configuration($environment);
-          if ($config['project_id'] !== $record['project_id']) { return 409; }
-          $result = (new InvoiceReverseVerifier($this->clients->create($environment)))->verify($event, $record);
-          if (!$result->isVerified()) { return 409; }
-          $invoice = $result->invoice();
+        if ($requiresVerifyAction) {
+          if ($verifiedExpected === NULL || $this->expectedBinding($record, $environment) !== $verifiedExpected) {
+            return 409;
+          }
         }
-        else { $invoice = $event->toArray()['data']; }
         $order = $this->store->snapshot($record['order_id']);
         if ($action === StatusMapper::ACTION_PAYMENT_COMPLETE) {
           $safe = !$order['paid'] && !$order['cancelled'] && $order['gateway_id'] === $record['gateway_id']
@@ -111,7 +167,7 @@ final class PaymentProcessor {
             $record['review'] = TRUE;
           }
           else {
-            $this->store->complete($record, $invoice);
+            $this->store->complete($record, $verifiedInvoice);
             $record['credited'] = TRUE;
             $record['review'] = FALSE;
           }
@@ -135,9 +191,9 @@ final class PaymentProcessor {
    * The current binding and native payment are never touched: a late payment
    * becomes one order note, status events of the closed invoice are acknowledged
    * without effect, and a completion is refused (a closed invoice cannot be paid).
-   * Runs inside apply()'s order lock and transaction.
+   * Runs inside apply()'s order lock; HTTP verification runs before the SQL transaction.
    */
-  private function applyPrevious(array $current, ?array $historicalRecord, string $environment, WebhookEvent $event): int {
+  private function applyPrevious(string $orderId, array $current, ?array $historicalRecord, string $environment, WebhookEvent $event): int {
     $hasTableRow = $historicalRecord !== NULL && ($historicalRecord['invoice_id'] ?? '') === $event->invoiceId();
     $previous = $hasTableRow ? $historicalRecord : $current['history'][$event->invoiceId()];
     if ($previous['environment'] !== $environment || $previous['project_id'] !== $event->projectId()
@@ -146,25 +202,44 @@ final class PaymentProcessor {
     if ($action === StatusMapper::ACTION_PAYMENT_COMPLETE) { return 409; }
     if ($this->store->isCommitted($event->id())) { return 200; }
     $alreadyNoted = !empty($previous['late_noted']) || !empty($current['history'][$event->invoiceId()]['late_noted']);
-    if ($action !== StatusMapper::ACTION_NOTE_PAID_LATE || $alreadyNoted) {
+    $verifiedExpected = NULL;
+    if ($action === StatusMapper::ACTION_NOTE_PAID_LATE && !$alreadyNoted) {
+      $config = $this->clients->configuration($environment);
+      if ($config['project_id'] !== $previous['project_id']) { return 409; }
+      $verifiedExpected = $this->expectedBinding($previous, $environment);
+      $result = (new InvoiceReverseVerifier($this->clients->create($environment)))->verify($event, $verifiedExpected);
+      if (!$result->isVerified()) { return 409; }
+    }
+    return $this->store->transaction($orderId, function () use ($orderId, $environment, $event, $action, $verifiedExpected): int {
+      $txCurrent = $this->store->load($orderId);
+      $txHistorical = $this->store->byInvoice($event->invoiceId());
+      $txHasTableRow = $txHistorical !== NULL && ($txHistorical['invoice_id'] ?? '') === $event->invoiceId();
+      if ($txCurrent === NULL || ($txCurrent['invoice_id'] ?? '') === $event->invoiceId()
+        || (!$txHasTableRow && !isset($txCurrent['history'][$event->invoiceId()]))) { return 409; }
+      $txPrevious = $txHasTableRow ? $txHistorical : $txCurrent['history'][$event->invoiceId()];
+      if ($txPrevious['environment'] !== $environment || $txPrevious['project_id'] !== $event->projectId()
+        || $txPrevious['external_order_id'] !== $event->externalOrderId()) { return 409; }
+      if ($this->store->isCommitted($event->id())) { return 200; }
+      $txAlreadyNoted = !empty($txPrevious['late_noted']) || !empty($txCurrent['history'][$event->invoiceId()]['late_noted']);
+      if ($action !== StatusMapper::ACTION_NOTE_PAID_LATE || $txAlreadyNoted) {
+        $this->store->commitEvent($event->id());
+        return 200;
+      }
+      if ($verifiedExpected === NULL || $this->expectedBinding($txPrevious, $environment) !== $verifiedExpected) {
+        return 409;
+      }
+      $this->store->note($txCurrent['order_id'], 'paymos_paid_late');
+      if ($txHasTableRow) {
+        $txHistorical['late_noted'] = TRUE;
+        $txHistorical['status'] = $event->status();
+        $this->store->saveHistory($txHistorical);
+      }
+      else {
+        $txCurrent['history'][$event->invoiceId()]['late_noted'] = TRUE;
+        $this->store->save($txCurrent);
+      }
       $this->store->commitEvent($event->id());
       return 200;
-    }
-    $config = $this->clients->configuration($environment);
-    if ($config['project_id'] !== $previous['project_id']) { return 409; }
-    $result = (new InvoiceReverseVerifier($this->clients->create($environment)))->verify($event, $previous);
-    if (!$result->isVerified()) { return 409; }
-    $this->store->note($current['order_id'], 'paymos_paid_late');
-    if ($hasTableRow) {
-      $historicalRecord['late_noted'] = TRUE;
-      $historicalRecord['status'] = $event->status();
-      $this->store->saveHistory($historicalRecord);
-    }
-    else {
-      $current['history'][$event->invoiceId()]['late_noted'] = TRUE;
-      $this->store->save($current);
-    }
-    $this->store->commitEvent($event->id());
-    return 200;
+    });
   }
 }

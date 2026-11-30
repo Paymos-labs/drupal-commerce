@@ -1,6 +1,11 @@
 <?php
 
 declare(strict_types=1);
+error_reporting(E_ALL);
+set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+  if (!(error_reporting() & $severity)) { return FALSE; }
+  throw new ErrorException($message, 0, $severity, $file, $line);
+});
 $root = dirname(__DIR__);
 $sdk = getenv('PAYMOS_SDK_SRC') ?: dirname($root) . '/php-sdk/src';
 spl_autoload_register(static function (string $class) use ($root, $sdk): void {
@@ -656,6 +661,10 @@ echo count($tests)." isolated service tests; native platform NOT claimed\n";
 // The Connect fixture declares its own Drupal doubles; a separate process keeps them apart.
 passthru(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__DIR__.'/connect-generation.php'),$connectStatus);
 if($connectStatus!==0){$failed++;}
+passthru(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__DIR__.'/connect-form.php'),$connectFormStatus);
+if($connectFormStatus!==0){$failed++;}
 passthru(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__DIR__.'/RefundAdapterTest.php'),$refundStatus);
 if($refundStatus!==0){$failed++;}
+passthru(escapeshellarg(PHP_BINARY).' '.escapeshellarg(__DIR__.'/regression-audit.php'),$auditStatus);
+if($auditStatus!==0){$failed++;}
 exit($failed?1:0);

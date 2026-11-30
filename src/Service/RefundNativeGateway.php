@@ -3,8 +3,10 @@
 declare(strict_types=1);
 namespace Drupal\commerce_paymos\Service;
 
-use Drupal\commerce_price\Price;
+use Drupal\commerce_order\Entity\OrderInterface;
 use Drupal\commerce_payment\Entity\PaymentInterface;
+use Drupal\commerce_payment\PaymentOrderUpdaterInterface;
+use Drupal\commerce_price\Price;
 use Paymos\Plugin\{AmountGuard, NativeProjectionResult, RefundIntent, RefundStates, VerifiedRefund};
 
 /** Commerce payment mutations only; no gateway cash call or order placement. */
@@ -13,29 +15,117 @@ final class RefundNativeGateway {
   private $invoices;
   private $db;
   private $store;
+  private $paymentOrderUpdater;
   private static $paymentWrites;
 
-  public function __construct($entities, PaymentStoreInterface $invoices, $database, RefundIntentStore $store) {
-    $this->entities = $entities; $this->invoices = $invoices; $this->db = $database; $this->store = $store;
+  public function __construct($entities, PaymentStoreInterface $invoices, $database, RefundIntentStore $store,
+    ?PaymentOrderUpdaterInterface $paymentOrderUpdater = NULL) {
+    $this->entities = $entities;
+    $this->invoices = $invoices;
+    $this->db = $database;
+    $this->store = $store;
+    $this->paymentOrderUpdater = $paymentOrderUpdater;
   }
 
   public static function isWritingPayment(PaymentInterface $payment): bool {
-    return self::$paymentWrites !== NULL && self::$paymentWrites->contains($payment);
+    return self::$paymentWrites !== NULL && self::$paymentWrites->offsetExists($payment);
+  }
+
+  private function loadOrderReadOnly($orderId) {
+    $orderStorage = $this->entities->getStorage('commerce_order');
+    if (method_exists($orderStorage, 'loadUnchanged')) {
+      return $orderStorage->loadUnchanged($orderId);
+    }
+    $orderStorage->resetCache([$orderId]);
+    return $orderStorage->load($orderId);
+  }
+
+  private static function isOrderLockException(\Throwable $e): bool {
+    for ($cur = $e; $cur !== NULL; $cur = $cur->getPrevious()) {
+      if (is_a($cur, 'Drupal\\commerce_order\\Exception\\OrderLockedSaveException')
+        || is_a($cur, 'Drupal\\commerce_order\\Exception\\OrderVersionMismatchException')
+        || is_a($cur, 'Drupal\\Core\\Lock\\LockAcquiringException')) {
+        return TRUE;
+      }
+    }
+    return FALSE;
+  }
+
+  private function releaseOrderLock(object $storage, int $orderId): void {
+    try {
+      if (method_exists($storage, 'releaseLock')) {
+        $storage->releaseLock($orderId);
+      }
+      elseif (method_exists($storage, 'releaseUpdateLock')) {
+        $storage->releaseUpdateLock($orderId);
+      }
+    }
+    catch (\Throwable $ignored) {}
+  }
+
+  private function withLockedOrder($orderId, callable $action) {
+    $storage = $this->entities->getStorage('commerce_order');
+    $usedForUpdate = FALSE;
+    try {
+      if (method_exists($storage, 'loadForUpdate')) {
+        $order = $storage->loadForUpdate((int) $orderId);
+        $usedForUpdate = TRUE;
+      }
+      else {
+        $order = $this->loadOrderReadOnly($orderId);
+      }
+    }
+    catch (\Throwable $e) {
+      if (self::isOrderLockException($e)) {
+        throw new PaymentBusyException('paymos_order_locked', 0, $e);
+      }
+      throw $e;
+    }
+    if (!$order) {
+      if ($usedForUpdate) {
+        $this->releaseOrderLock($storage, (int) $orderId);
+      }
+      throw new \RuntimeException('refund_native_mapping_conflict');
+    }
+    if (method_exists($order, 'setRefreshState')) {
+      $skip = defined(OrderInterface::class . '::REFRESH_SKIP') ? OrderInterface::REFRESH_SKIP : 1;
+      $order->setRefreshState($skip);
+    }
+    try {
+      return $action($order);
+    }
+    catch (\Throwable $e) {
+      if (self::isOrderLockException($e)) {
+        throw new PaymentBusyException('paymos_order_locked', 0, $e);
+      }
+      throw $e;
+    }
+    finally {
+      if ($usedForUpdate) {
+        $this->releaseOrderLock($storage, (int) $orderId);
+      }
+    }
   }
 
   private function saveRefundedPayment(PaymentInterface $payment, Price $amount, string $state): void {
     // Scope permission to this object so nested saves cannot authorize another payment.
     if (self::$paymentWrites === NULL) { self::$paymentWrites = new \SplObjectStorage(); }
-    $depth = self::$paymentWrites->contains($payment) ? self::$paymentWrites[$payment] : 0;
+    $depth = self::$paymentWrites->offsetExists($payment) ? self::$paymentWrites[$payment] : 0;
     self::$paymentWrites[$payment] = $depth + 1;
     try {
-      $payment->setRefundedAmount($amount);
-      $payment->setState($state);
-      $payment->save();
+      $this->withLockedOrder($payment->getOrderId(), function ($order) use ($payment, $amount, $state): void {
+        $payment->setRefundedAmount($amount);
+        $payment->setState($state);
+        $payment->save();
+        if ($this->paymentOrderUpdater !== NULL) {
+          // Synchronously update order total_paid inside the SQL transaction & lock.
+          $this->paymentOrderUpdater->updateOrder($order, TRUE);
+        }
+      });
     }
     finally {
       if ($depth) { self::$paymentWrites[$payment] = $depth; }
-      else { self::$paymentWrites->detach($payment); }
+      else { self::$paymentWrites->offsetUnset($payment); }
     }
   }
 
@@ -77,8 +167,7 @@ final class RefundNativeGateway {
 
   public function snapshot(string $key, bool $refunded = FALSE): array {
     $payment = $this->payment($key); $record = $this->invoices->byInvoice((string)$payment->getRemoteId());
-    $orderStorage = $this->entities->getStorage('commerce_order'); $orderStorage->resetCache([$payment->getOrderId()]);
-    $order = $orderStorage->load($payment->getOrderId());
+    $order = $this->loadOrderReadOnly($payment->getOrderId());
     $amount = $payment->getAmount(); $paidBack = $payment->getRefundedAmount();
     $gateway = $payment->getPaymentGateway();
     $matches = $this->entities->getStorage('commerce_payment')->loadByProperties(['order_id'=>$payment->getOrderId()]);
@@ -120,9 +209,10 @@ final class RefundNativeGateway {
   }
   public function mapping(string $key): array {
     $payment = $this->payment($key); $record = $this->invoices->byInvoice((string)$payment->getRemoteId());
+    $gateway = $payment->getPaymentGateway();
     if (!$record || empty($record['credited']) || (string)$payment->getOrderId() !== $record['order_id']
       || (string)$payment->getPaymentGatewayId() !== $record['gateway_id']
-      || $payment->getPaymentGateway()->getPluginId() !== 'paymos'
+      || !$gateway || $gateway->getPluginId() !== 'paymos'
       || $payment->getPaymentGatewayMode() !== ($record['environment'] === 'sandbox' ? 'test' : 'live')) {
       throw new \RuntimeException('refund_native_mapping_conflict');
     }
@@ -145,7 +235,8 @@ final class RefundNativeGateway {
       if ($marker['payment_key'] !== $intent->paymentKey() || $marker['withdrawal_id'] !== $intent->withdrawalId()
         || $marker['snapshot'] !== $snapshot || $marker['mode'] !== $intent->mode()) { throw new \RuntimeException('refund_native_marker_conflict'); }
       if ($intent->mode() === RefundStates::OVERPAYMENT) {
-        $order = $this->entities->getStorage('commerce_order')->load($snapshot['order_id']);
+        $order = $this->loadOrderReadOnly($snapshot['order_id']);
+        if (!$order) { throw new \RuntimeException('refund_native_mapping_conflict'); }
         $notes = $order->getData('paymos_refund_notes',[]);
         if (!isset($notes[$intent->operationId()]) || $notes[$intent->operationId()] !== $marker['note']) {
           throw new \RuntimeException('refund_native_note_changed');
@@ -167,11 +258,13 @@ final class RefundNativeGateway {
       $result = new NativeProjectionResult(NativeProjectionResult::EXACT_MATCH,$intent->mode(),$intent->paymentKey(),$snapshot['amount_minor'],$snapshot['currency']);
     }
     else {
-      $order = $this->entities->getStorage('commerce_order')->load($snapshot['order_id']);
-      $notes = $order->getData('paymos_refund_notes',[]);
       $marker['note'] = ['code'=>'paymos_overpayment_refund','withdrawal_id'=>$refund->withdrawalId(),
         'amount'=>$refund->principalDecimal(),'asset'=>$refund->currency() . '/' . $refund->network(),'status'=>$refund->status()];
-      $notes[$intent->operationId()] = $marker['note']; $order->setData('paymos_refund_notes',$notes)->save();
+      $this->withLockedOrder($snapshot['order_id'], static function ($order) use ($intent, $marker): void {
+        $notes = $order->getData('paymos_refund_notes', []);
+        $notes[$intent->operationId()] = $marker['note'];
+        $order->setData('paymos_refund_notes', $notes)->save();
+      });
       $result = new NativeProjectionResult(NativeProjectionResult::EXACT_MATCH,$intent->mode(),$intent->operationId(),NULL,NULL,$refund->principalDecimal(),$refund->currency() . '/' . $refund->network());
     }
     $marker['result'] = $result->toArray(); $this->store->saveMarker($intent,$marker);
@@ -184,12 +277,17 @@ final class RefundNativeGateway {
     if ($marker === NULL || $refund === NULL) { return; }
     if ($intent->mode() === RefundStates::OVERPAYMENT) {
       // Later full operations own the financial state; an old cash note cannot undo it.
-      $orderStorage = $this->entities->getStorage('commerce_order'); $orderStorage->resetCache([$marker['snapshot']['order_id']]);
-      $order = $orderStorage->load($marker['snapshot']['order_id']);
-      $notes = $order->getData('paymos_refund_notes',[]);
-      if (($notes[$intent->operationId()] ?? NULL) !== $marker['note']) { throw new \RuntimeException('refund_native_note_changed'); }
-      $marker['note']['status'] = $refund->status(); $notes[$intent->operationId()] = $marker['note'];
-      $order->setData('paymos_refund_notes',$notes)->save(); $this->store->saveMarker($intent,$marker); return;
+      $this->withLockedOrder($marker['snapshot']['order_id'], function ($order) use ($intent, $refund, &$marker): void {
+        $notes = $order->getData('paymos_refund_notes', []);
+        if (($notes[$intent->operationId()] ?? NULL) !== $marker['note']) {
+          throw new \RuntimeException('refund_native_note_changed');
+        }
+        $marker['note']['status'] = $refund->status();
+        $notes[$intent->operationId()] = $marker['note'];
+        $order->setData('paymos_refund_notes', $notes)->save();
+      });
+      $this->store->saveMarker($intent,$marker);
+      return;
     }
     $completed = $refund->status() === 'completed';
     if ($completed === $marker['active']) { return; }
@@ -215,19 +313,26 @@ final class RefundNativeGateway {
       $marker['review_reason'] = 'refund_unbound_full_without_draft'; $marker['projection_state'] = RefundStates::NATIVE_REVIEW;
     }
     else {
-      $mapping = $this->mapping($key); $orderStorage = $this->entities->getStorage('commerce_order');
-      $orderStorage->resetCache([$mapping['order_id']]); $order = $orderStorage->load($mapping['order_id']);
-      $notes = $order->getData('paymos_refund_notes',[]);
-      if ($old !== NULL && isset($old['note']) && ($notes[$id] ?? NULL) !== $old['note']) { throw new \RuntimeException('refund_native_note_changed'); }
-      if ($old !== NULL && isset($old['note']) && $refund->status() !== 'completed') {
-        $marker['review_reason'] = 'cash_rewound'; $marker['projection_state'] = RefundStates::NATIVE_REVIEW;
-      }
-      $marker['note'] = ['code'=>'paymos_overpayment_refund','withdrawal_id'=>$refund->withdrawalId(),
-        'amount'=>$refund->principalDecimal(),'asset'=>$refund->currency() . '/' . $refund->network(),'status'=>$refund->status()];
-      if ($refund->status() === 'completed' || ($old !== NULL && isset($old['note']))) {
-        $notes[$id] = $marker['note']; $order->setData('paymos_refund_notes',$notes)->save();
-      }
-      else { unset($marker['note']); }
+      $mapping = $this->mapping($key);
+      $this->withLockedOrder($mapping['order_id'], static function ($order) use ($id, $old, $refund, &$marker): void {
+        $notes = $order->getData('paymos_refund_notes', []);
+        if ($old !== NULL && isset($old['note']) && ($notes[$id] ?? NULL) !== $old['note']) {
+          throw new \RuntimeException('refund_native_note_changed');
+        }
+        if ($old !== NULL && isset($old['note']) && $refund->status() !== 'completed') {
+          $marker['review_reason'] = 'cash_rewound';
+          $marker['projection_state'] = RefundStates::NATIVE_REVIEW;
+        }
+        $marker['note'] = ['code'=>'paymos_overpayment_refund','withdrawal_id'=>$refund->withdrawalId(),
+          'amount'=>$refund->principalDecimal(),'asset'=>$refund->currency() . '/' . $refund->network(),'status'=>$refund->status()];
+        if ($refund->status() === 'completed' || ($old !== NULL && isset($old['note']))) {
+          $notes[$id] = $marker['note'];
+          $order->setData('paymos_refund_notes', $notes)->save();
+        }
+        else {
+          unset($marker['note']);
+        }
+      });
     }
     $this->store->saveExternal($key,$refund,$marker);
   }

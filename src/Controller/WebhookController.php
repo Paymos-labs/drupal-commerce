@@ -14,8 +14,10 @@ final class WebhookController extends ControllerBase {
     return new static($container->get('commerce_paymos.processor'));
   }
   public function notify(Request $request): Response {
-    if (strlen($request->getContent())>1048576) { return new Response('',413); }
-    $status = $this->processor->handle($request->getContent(),(string)$request->headers->get('X-Webhook-Signature'));
-    return new Response($status===200?'OK':'Retry',$status,['Content-Type'=>'text/plain']);
+    if (strlen($request->getContent()) > 1048576) {
+      return new Response(PaymentProcessor::responseBody(413), 413, ['Content-Type' => 'text/plain']);
+    }
+    $status = $this->processor->handle($request->getContent(), (string) $request->headers->get('X-Webhook-Signature'));
+    return new Response(PaymentProcessor::responseBody($status), $status, ['Content-Type' => 'text/plain']);
   }
 }

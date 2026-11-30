@@ -98,3 +98,63 @@ msgstr "Не удалось завершить запрос возврата Pay
 
 msgid "Copy these addresses once into Success URL and Fail URL in your existing Paymos project. They let the checkout’s Back to store link return the buyer to Drupal Commerce."
 msgstr "Скопируйте эти адреса в поля Success URL и Fail URL существующего проекта Paymos. Тогда ссылка «Вернуться в магазин» на странице оплаты направит покупателя в Drupal Commerce."
+
+
+msgid "Paymos"
+msgstr "Paymos"
+
+
+msgid "Pay with stablecoins"
+msgstr "Оплата стейблкоинами"
+
+
+msgid "Sandbox"
+msgstr "Песочница"
+
+
+msgid "Live"
+msgstr "Боевой режим"
+
+
+msgid "Payment verification is pending. Wait a moment, then check again."
+msgstr "Платёж ещё проверяется. Подождите немного и проверьте статус снова."
+
+
+msgid "Refund type"
+msgstr "Тип возврата"
+
+
+msgid "View on Paymos settings page"
+msgstr "Открыть на странице настроек Paymos"
+
+
+msgid "Select either a full refund or an overpayment refund."
+msgstr "Выберите полный возврат или возврат переплаты."
+
+
+msgid "A refund request with a different mode is already in progress for this form."
+msgstr "Для этой формы уже выполняется запрос возврата с другим типом."
+
+
+msgid "Cannot disconnect Paymos while unresolved refund operations exist for this store."
+msgstr "Нельзя отключить Paymos, пока в магазине есть незавершённые возвраты."
+
+
+msgid "Cannot uninstall Paymos while unresolved refund records exist in the database"
+msgstr "Нельзя удалить Paymos, пока в базе есть незавершённые записи о возвратах"
+
+
+msgid "Finish pending Paymos payments before uninstalling this module"
+msgstr "Завершите ожидающие платежи Paymos перед удалением модуля"
+
+
+msgid "Disconnect the current Paymos project before connecting a different project."
+msgstr "Сначала отключите текущий проект Paymos, а затем подключайте другой."
+
+
+msgid "Stored Paymos credentials cannot be used on this store URL or protocol. Reconnect the same project over HTTPS or disconnect Paymos first."
+msgstr "Сохранённые ключи Paymos не подходят для этого адреса или протокола магазина. Подключите тот же проект повторно по HTTPS или сначала отключите Paymos."
+
+
+msgid "Retry or check status"
+msgstr "Повторить или проверить статус"

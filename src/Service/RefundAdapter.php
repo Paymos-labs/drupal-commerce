@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Drupal\commerce_paymos\Service;
 
 use Paymos\Plugin\{CredentialSet, NativeProjectionResult, NativeRefundProjectorInterface, RefundCoordinator, RefundIntent, RefundStates, VerifiedRefund};
+use Psr\Log\LoggerInterface;
 
 /** Protected native actions and verified observations share the SDK coordinator. */
 final class RefundAdapter implements NativeRefundProjectorInterface {
@@ -11,9 +12,29 @@ final class RefundAdapter implements NativeRefundProjectorInterface {
   private $native;
   private $clients;
   private $installation;
+  private $logger;
 
-  public function __construct(RefundIntentStore $store, RefundNativeGateway $native, ClientFactoryInterface $clients, $installation) {
-    $this->store = $store; $this->native = $native; $this->clients = $clients; $this->installation = $installation;
+  public function __construct(RefundIntentStore $store, RefundNativeGateway $native, ClientFactoryInterface $clients, $installation,
+    ?LoggerInterface $logger = NULL) {
+    $this->store = $store;
+    $this->native = $native;
+    $this->clients = $clients;
+    $this->installation = $installation;
+    $this->logger = $logger;
+  }
+
+  public function hasIntentForToken(string $key, string $token): bool {
+    if ($token === '') {
+      return FALSE;
+    }
+    try {
+      $installation = (string) $this->installation->get('system.site')->get('uuid');
+      $existing = $this->store->findByRequestToken($installation, $token);
+      return $existing !== NULL && $existing->paymentKey() === $key;
+    }
+    catch (\Throwable $e) {
+      return FALSE;
+    }
   }
   private function connection(string $environment, string $project): void {
     $values = $this->clients->configuration($environment);
@@ -87,21 +108,51 @@ final class RefundAdapter implements NativeRefundProjectorInterface {
   private function coordinator(RefundIntent $intent): RefundCoordinator {
     return new RefundCoordinator($this->clients->create($intent->environment()),$this->store,$this);
   }
+  private static function isDeterministicNativeConflict(\RuntimeException $e): bool {
+    $code = $e->getMessage();
+    return str_starts_with($code, 'refund_native_') || $code === 'refund_payment_missing';
+  }
+
+  private static function isLocalBindingError(\Throwable $e): bool {
+    return in_array($e->getMessage(), ['paymos_https_required', 'paymos_store_binding_changed'], TRUE);
+  }
+
   public function reconcile(string $operationId): string {
     $this->store->assertHttpAllowed();
     $intent = $this->store->getIntent($operationId);
-    return $this->store->withPaymentLock($intent->paymentKey(),function () use ($operationId) {
-      $intent = $this->store->getIntent($operationId); $this->connection($intent->environment(),$intent->projectId());
+    return $this->store->withPaymentLock($intent->paymentKey(), function () use ($operationId) {
+      $intent = $this->store->getIntent($operationId);
+      $this->connection($intent->environment(), $intent->projectId());
+      $shouldSchedule = TRUE;
       try {
         $action = $this->coordinator($intent)->reconcile($operationId);
-        $this->store->transaction(function () use ($operationId) { $this->native->sync($this->store->getIntent($operationId)); });
+        try {
+          $this->store->transaction(function () use ($operationId) {
+            $this->native->sync($this->store->getIntent($operationId));
+          });
+        }
+        catch (PaymentBusyException $e) {
+          $shouldSchedule = FALSE;
+          throw $e;
+        }
+        catch (\RuntimeException $e) {
+          if (self::isDeterministicNativeConflict($e)) {
+            $this->store->recordState($operationId, $this->store->getIntent($operationId)->cashState(), RefundStates::NATIVE_REVIEW, 'refund_native_sync_review');
+            return RefundStates::SHOW_REVIEW;
+          }
+          throw $e;
+        }
         return $action;
       }
-      catch (\RuntimeException $e) {
-        $this->store->recordState($operationId,$this->store->getIntent($operationId)->cashState(),RefundStates::NATIVE_REVIEW,'refund_native_sync_review');
-        return RefundStates::SHOW_REVIEW;
+      catch (PaymentBusyException $e) {
+        $shouldSchedule = FALSE;
+        throw $e;
       }
-      finally { $this->store->schedule($operationId); }
+      finally {
+        if ($shouldSchedule) {
+          $this->store->schedule($operationId);
+        }
+      }
     });
   }
   /** Signature verification happens in PaymentProcessor; event money is never evidence. */
@@ -135,18 +186,42 @@ final class RefundAdapter implements NativeRefundProjectorInterface {
     });
   }
   public function run(int $limit = 100): int {
-    $page = $this->store->listDue(new \DateTimeImmutable(),$limit,NULL); $checked = 0;
+    $now = $this->store->now();
+    $page = $this->store->listDue($now, $limit, NULL);
+    $checked = 0;
     foreach ($page->items() as $intent) {
-      try { $this->reconcile($intent->operationId()); $checked++; }
+      try {
+        $this->reconcile($intent->operationId());
+        $checked++;
+      }
       catch (\Throwable $e) {
-        try { $this->store->withPaymentLock($intent->paymentKey(),function () use ($intent) { $this->store->schedule($intent->operationId()); }); }
+        if (self::isLocalBindingError($e)) {
+          $this->logger?->warning('Paymos refund reconciliation skipped due to store HTTPS/host binding configuration (@code).', ['@code' => $e->getMessage()]);
+          continue;
+        }
+        if ($e instanceof PaymentBusyException) {
+          continue;
+        }
+        try {
+          $this->store->withPaymentLock($intent->paymentKey(), function () use ($intent) {
+            $this->store->schedule($intent->operationId());
+          });
+        }
         catch (\Throwable $ignored) { /* Another owner will rotate this operation. */ }
       }
     }
-    foreach ($this->store->externalDue(new \DateTimeImmutable(),$limit) as $marker) {
+    foreach ($this->store->externalDue($now, $limit) as $marker) {
       $data = $marker['observation'];
-      try { $this->observeUnbound($data,$data['environment']); $checked++; }
-      catch (\Throwable $e) { /* Retain verified history until its connection recovers. */ }
+      try {
+        $this->observeUnbound($data, $data['environment']);
+        $checked++;
+      }
+      catch (\Throwable $e) {
+        if (self::isLocalBindingError($e)) {
+          $this->logger?->warning('Paymos external refund observation skipped due to store HTTPS/host binding configuration (@code).', ['@code' => $e->getMessage()]);
+        }
+        /* Retain verified history until its connection recovers. */
+      }
     }
     return $checked;
   }

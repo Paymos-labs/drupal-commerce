@@ -98,3 +98,63 @@ msgstr "无法完成 Paymos 退款请求。请先核对付款和操作状态，�
 
 msgid "Copy these addresses once into Success URL and Fail URL in your existing Paymos project. They let the checkout’s Back to store link return the buyer to Drupal Commerce."
 msgstr "请将这两个地址分别填入现有 Paymos 项目的 Success URL 和 Fail URL。付款页面上的返回商店链接会将买家带回 Drupal Commerce。"
+
+
+msgid "Paymos"
+msgstr "Paymos"
+
+
+msgid "Pay with stablecoins"
+msgstr "使用稳定币支付"
+
+
+msgid "Sandbox"
+msgstr "沙盒环境"
+
+
+msgid "Live"
+msgstr "正式环境"
+
+
+msgid "Payment verification is pending. Wait a moment, then check again."
+msgstr "付款验证仍在进行中，请稍候片刻再试。"
+
+
+msgid "Refund type"
+msgstr "退款类型"
+
+
+msgid "View on Paymos settings page"
+msgstr "在 Paymos 设置页查看"
+
+
+msgid "Select either a full refund or an overpayment refund."
+msgstr "请选择全额退款或退还多付金额。"
+
+
+msgid "A refund request with a different mode is already in progress for this form."
+msgstr "此表单已有另一种模式的退款请求正在处理中。"
+
+
+msgid "Cannot disconnect Paymos while unresolved refund operations exist for this store."
+msgstr "此商店仍有未完结的退款操作，无法断开 Paymos 连接。"
+
+
+msgid "Cannot uninstall Paymos while unresolved refund records exist in the database"
+msgstr "数据库中仍有未完结的退款记录，无法卸载 Paymos"
+
+
+msgid "Finish pending Paymos payments before uninstalling this module"
+msgstr "卸载此模块前，请先处理完待处理的 Paymos 付款"
+
+
+msgid "Disconnect the current Paymos project before connecting a different project."
+msgstr "请先断开当前 Paymos 项目，再连接其他项目。"
+
+
+msgid "Stored Paymos credentials cannot be used on this store URL or protocol. Reconnect the same project over HTTPS or disconnect Paymos first."
+msgstr "已保存的 Paymos 凭据无法用于当前商店网址或协议。请通过 HTTPS 重新连接同一项目，或先断开 Paymos 连接。"
+
+
+msgid "Retry or check status"
+msgstr "重试或检查状态"

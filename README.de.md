@@ -21,9 +21,9 @@ Installieren Sie das stabile Release über Composer, um `paymos/php-sdk:^1.12.0`
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-Alternativ können Sie das separate manuelle ZIP-Paket installieren. Entpacken Sie dessen Verzeichnis `commerce_paymos` in das Verzeichnis für Contributed-Module Ihrer Website. Das manuelle Paket enthält `paymos/php-sdk` `1.11.0` im Ordner `vendor/` (`SdkBootstrap` lädt es, sofern `Paymos\Client` noch nicht per Autoloading geladen wurde) — belassen Sie die mitgelieferten Dateien daher zusammen. Aktivieren Sie das Paymos-Modul nach der Installation in Drupal.
+Alternativ können Sie das separate manuelle ZIP-Paket installieren. Entpacken Sie dessen Verzeichnis `commerce_paymos` in das Verzeichnis für Contributed-Module Ihrer Website. Das manuelle Paket enthält `paymos/php-sdk` `1.12.0+` im Ordner `vendor/` (`SdkBootstrap` lädt es, sofern `Paymos\Client` noch nicht per Autoloading geladen wurde) — belassen Sie die mitgelieferten Dateien daher zusammen. Aktivieren Sie das Paymos-Modul nach der Installation in Drupal.
 
-Wenn eine Website das manuelle ZIP zusammen mit einer älteren Version von `paymos/php-sdk` einsetzt, die bereits global über ein anderes Composer-Paket geladen wurde, prüft `CheckoutService` mittels `method_exists(InvoicePresentation::class, 'normalizeProducts')` und fällt sicher auf einen reinen Betrags-Payload (`amount-only`) zurück, anstatt den Checkout abzubrechen.
+Wenn eine Website das manuelle ZIP zusammen mit einer älteren Version von `paymos/php-sdk` (< `1.12.0`) einsetzt, die bereits global über ein anderes Composer-Paket geladen wurde, meldet Drupals Statusprüfung (`hook_requirements`) die inkompatible SDK-Version für ein Upgrade auf `paymos/php-sdk:^1.12.0`, während `CheckoutService` mittels `method_exists(InvoicePresentation::class, 'normalizeProducts')` sicher auf einen reinen Betrags-Payload (`amount-only`) zurückfällt, anstatt den Checkout abzubrechen.
 
 Leeren Sie nach einem Update des Moduls den Drupal-Cache: `drush --uri=https://your-store.example cache:rebuild`.
 
@@ -75,7 +75,7 @@ Signierte Webhook-Benachrichtigungen an `/paymos/webhook` und der Drupal-Cron-Ab
 
 ## Modul entfernen
 
-Das Trennen von Paymos unter `/admin/commerce/config/payment/paymos` ist blockiert, solange Rückerstattungshistorien für den Shop vorhanden sind. Die Deinstallation des Moduls ist blockiert, solange Rückerstattungsdatensätze oder offene, ausstehende Paymos-Zahlungen in der Datenbank existieren (abgeschlossene Rechnungen und Webhook-Ereigniszeilen blockieren weder Trennung noch Deinstallation). Sobald keine offenen Zahlungen oder Rückerstattungsdatensätze die Entfernung blockieren, löscht die Deinstallation die verschlüsselten Zugangsdaten des Moduls und belässt die nativen Zahlungsdatensätze von Drupal Commerce unberührt.
+Das Trennen von Paymos unter `/admin/commerce/config/payment/paymos` ist blockiert, solange offene Live-Erstattungsvorgänge für den Shop bestehen. Die Deinstallation des Moduls ist blockiert, solange offene Live-Erstattungsdatensätze oder ausstehende Paymos-Zahlungen in der Datenbank existieren (abgeschlossene/terminale Datensätze, Sandbox-Einträge, Webhook-Ereigniszeilen und veraltete abgebrochene Checkout-Entwürfe blockieren weder Trennung noch Deinstallation). Sobald keine offenen Zahlungen oder Live-Erstattungsdatensätze die Entfernung blockieren, löscht die Deinstallation die verschlüsselten Zugangsdaten des Moduls und belässt die nativen Zahlungsdatensätze von Drupal Commerce unberührt.
 
 ## Weitere Informationen
 

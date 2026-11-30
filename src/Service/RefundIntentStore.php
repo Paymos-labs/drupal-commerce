@@ -13,6 +13,10 @@ final class RefundIntentStore implements RefundIntentStoreInterface, RefundCandi
 
   public function __construct($database, $time) { $this->db = $database; $this->time = $time; }
 
+  public function now(): \DateTimeImmutable {
+    return (new \DateTimeImmutable())->setTimestamp($this->time->getCurrentTime());
+  }
+
   public function withPaymentLock(string $paymentKey, callable $action) {
     if (isset($this->owners[$paymentKey])) { $this->assertOwner($paymentKey); return $action(); }
     $owner = bin2hex(random_bytes(24));
@@ -100,12 +104,18 @@ final class RefundIntentStore implements RefundIntentStoreInterface, RefundCandi
     });
   }
 
+  private function tableExists(string $table): bool {
+    return !method_exists($this->db, 'schema') || $this->db->schema()->tableExists($table);
+  }
+
   private function find(string $field, string $value): ?RefundIntent {
+    if (!$this->tableExists('commerce_paymos_refund')) { return NULL; }
     $data = $this->db->select('commerce_paymos_refund','r')->fields('r',['data'])
       ->condition($field,$value)->execute()->fetchField();
     return $data === FALSE ? NULL : new RefundIntent(json_decode($data,TRUE,512,JSON_THROW_ON_ERROR));
   }
   public function findByRequestToken(string $installationId, string $token): ?RefundIntent {
+    if (!$this->tableExists('commerce_paymos_refund')) { return NULL; }
     $data = $this->db->select('commerce_paymos_refund','r')->fields('r',['data'])
       ->condition('installation_id',$installationId)->condition('request_token',$token)->execute()->fetchField();
     return $data === FALSE ? NULL : new RefundIntent(json_decode($data,TRUE,512,JSON_THROW_ON_ERROR));
@@ -118,6 +128,7 @@ final class RefundIntentStore implements RefundIntentStoreInterface, RefundCandi
   public function findByExternalId(string $key): ?RefundIntent { return $this->find('external_id',$key); }
   public function findByWithdrawalId(string $id): ?RefundIntent { return $this->find('withdrawal_id',$id); }
   public function forPayment(string $key): array {
+    if (!$this->tableExists('commerce_paymos_refund')) { return []; }
     $rows = $this->db->select('commerce_paymos_refund','r')->fields('r',['data'])->condition('payment_key',$key)->execute()->fetchCol();
     return array_map(static function ($data) { return new RefundIntent(json_decode($data,TRUE,512,JSON_THROW_ON_ERROR)); },$rows);
   }
@@ -183,6 +194,7 @@ final class RefundIntentStore implements RefundIntentStoreInterface, RefundCandi
     $data['effects'][$key] = $state; $this->save($data);
   }
   public function marker(string $operationId): ?array {
+    if (!$this->tableExists('commerce_paymos_refund_projection')) { return NULL; }
     $data = $this->db->select('commerce_paymos_refund_projection','p')->fields('p',['data'])
       ->condition('operation_id',$operationId)->execute()->fetchField();
     return $data === FALSE ? NULL : json_decode($data,TRUE,512,JSON_THROW_ON_ERROR);
@@ -200,6 +212,7 @@ final class RefundIntentStore implements RefundIntentStoreInterface, RefundCandi
         'data'=>json_encode($marker + ['observation'=>$refund->toArray()],JSON_THROW_ON_ERROR)])->execute();
   }
   public function assertNoExternalReview(string $key): void {
+    if (!$this->tableExists('commerce_paymos_refund_projection')) { return; }
     $rows = $this->db->select('commerce_paymos_refund_projection','p')->fields('p',['data'])
       ->condition('payment_key',$key)->condition('external',1)->execute()->fetchCol();
     foreach ($rows as $row) {
@@ -209,18 +222,20 @@ final class RefundIntentStore implements RefundIntentStoreInterface, RefundCandi
     }
   }
   public function externalDue(\DateTimeImmutable $now, int $limit): array {
+    if (!$this->tableExists('commerce_paymos_refund_projection')) { return []; }
     $rows = $this->db->select('commerce_paymos_refund_projection','p')->fields('p',['data'])
       ->condition('external',1)->condition('checked',$now->getTimestamp() - 86400,'<=')->orderBy('checked')
       ->range(0,min(100,max(1,$limit)))->execute()->fetchCol();
     return array_map(static function ($row) { return json_decode($row,TRUE,512,JSON_THROW_ON_ERROR); },$rows);
   }
   public function externalRecent(int $limit = 20): array {
-    if (!$this->db->schema()->tableExists('commerce_paymos_refund_projection')) { return []; }
+    if (!$this->tableExists('commerce_paymos_refund_projection')) { return []; }
     $rows = $this->db->select('commerce_paymos_refund_projection','p')->fields('p',['data'])
       ->condition('external',1)->orderBy('checked','DESC')->range(0,min(100,max(1,$limit)))->execute()->fetchCol();
     return array_map(static function ($row) { return json_decode($row,TRUE,512,JSON_THROW_ON_ERROR); },$rows);
   }
   public function listDue(\DateTimeImmutable $now, int $limit, ?string $cursor): RefundIntentPage {
+    if (!$this->tableExists('commerce_paymos_refund')) { return new RefundIntentPage([], NULL); }
     $limit = min(100,max(1,$limit));
     $query = $this->db->select('commerce_paymos_refund','r')->fields('r',['data','due','operation_id'])
       ->condition('due',$now->getTimestamp(),'<=')->orderBy('due')->orderBy('operation_id')->range(0,$limit + 1);
@@ -236,29 +251,88 @@ final class RefundIntentStore implements RefundIntentStoreInterface, RefundCandi
     return new RefundIntentPage($items,$hasMore ? base64_encode(json_encode([(int)$last->due,$last->operation_id])) : NULL);
   }
   public function schedule(string $operationId): void {
-    $data = $this->getIntent($operationId)->toArray(); $now = $this->time->getCurrentTime();
-    $terminal = in_array($data['cash_state'],[RefundStates::COMPLETED,RefundStates::FAILED,RefundStates::CANCELLED,RefundStates::REVIEW],TRUE);
-    if (!$terminal && $now - $data['created_at'] >= 86400) {
-      $data['projection_state'] = RefundStates::NATIVE_REVIEW; $data['review_reason'] = 'refund_unresolved_24h';
-      $terminal = TRUE;
+    $update = function () use ($operationId): void {
+      $data = $this->getIntent($operationId)->toArray();
+      $now = $this->time->getCurrentTime();
+      $terminal = in_array($data['cash_state'], [RefundStates::COMPLETED, RefundStates::FAILED, RefundStates::CANCELLED, RefundStates::REVIEW], TRUE);
+      if (!$terminal && $now - $data['created_at'] >= 86400) {
+        $data['projection_state'] = RefundStates::NATIVE_REVIEW;
+        $data['review_reason'] = 'refund_unresolved_24h';
+        $terminal = TRUE;
+      }
+      $backoff = [60, 120, 300, 900, 3600];
+      $checks = (int) $data['checks'];
+      $data['checks'] = $checks + 1;
+      $this->save($data);
+      $this->db->update('commerce_paymos_refund')
+        ->fields(['due' => $now + ($terminal ? 86400 : $backoff[min($checks, 4)])])
+        ->condition('operation_id', $operationId)
+        ->execute();
+    };
+    if ($this->db->inTransaction()) {
+      $update();
     }
-    $backoff = [60,120,300,900,3600]; $checks = (int)$data['checks']; $data['checks'] = $checks + 1;
-    $this->save($data);
-    $this->db->update('commerce_paymos_refund')->fields(['due'=>$now + ($terminal ? 86400 : $backoff[min($checks,4)])])
-      ->condition('operation_id',$operationId)->execute();
+    else {
+      $this->transaction($update);
+    }
   }
   public function assertHttpAllowed(): void {
     if ($this->db->inTransaction()) { throw new \RuntimeException('refund_http_requires_committed_intent'); }
   }
   public function recent(int $limit = 20): array {
-    if (!$this->db->schema()->tableExists('commerce_paymos_refund')) { return []; }
+    if (!$this->tableExists('commerce_paymos_refund')) { return []; }
     $rows = $this->db->select('commerce_paymos_refund','r')->fields('r',['data'])
       ->orderBy('created','DESC')->orderBy('operation_id')->range(0,min(100,max(1,$limit)))->execute()->fetchCol();
     return array_map(static function ($row) { return new RefundIntent(json_decode($row,TRUE,512,JSON_THROW_ON_ERROR)); },$rows);
   }
+  public static function isUnresolvedIntentData(array $data): bool {
+    if (($data['environment'] ?? '') === 'sandbox') {
+      return FALSE;
+    }
+    $cash = (string) ($data['cash_state'] ?? '');
+    $proj = (string) ($data['projection_state'] ?? '');
+    if ($proj === RefundStates::NATIVE_REVIEW) {
+      return TRUE;
+    }
+    if (!in_array($cash, [RefundStates::COMPLETED, RefundStates::FAILED, RefundStates::CANCELLED], TRUE)) {
+      return TRUE;
+    }
+    return $cash === RefundStates::COMPLETED && $proj !== RefundStates::PROJECTION_APPLIED;
+  }
+  public static function isUnresolvedExternalData(array $data): bool {
+    $obs = $data['observation'] ?? [];
+    if (!is_array($obs) || ($obs['environment'] ?? '') === 'sandbox') {
+      return FALSE;
+    }
+    if (($data['projection_state'] ?? '') === RefundStates::NATIVE_REVIEW || !empty($data['review_reason'])) {
+      return TRUE;
+    }
+    $status = (string) ($obs['status'] ?? '');
+    return !in_array($status, ['completed', 'failed', 'cancelled'], TRUE);
+  }
+  public function hasUnresolvedRefunds(): bool {
+    if ($this->tableExists('commerce_paymos_refund')) {
+      $rows = $this->db->select('commerce_paymos_refund', 'r')->fields('r', ['data'])->execute()->fetchCol();
+      foreach ($rows as $row) {
+        if (self::isUnresolvedIntentData(json_decode((string) $row, TRUE, 512, JSON_THROW_ON_ERROR))) {
+          return TRUE;
+        }
+      }
+    }
+    if ($this->tableExists('commerce_paymos_refund_projection')) {
+      $rows = $this->db->select('commerce_paymos_refund_projection', 'p')->fields('p', ['data'])
+        ->condition('external', 1)->execute()->fetchCol();
+      foreach ($rows as $row) {
+        if (self::isUnresolvedExternalData(json_decode((string) $row, TRUE, 512, JSON_THROW_ON_ERROR))) {
+          return TRUE;
+        }
+      }
+    }
+    return FALSE;
+  }
   public function hasHistory(): bool {
     foreach (['commerce_paymos_refund','commerce_paymos_refund_projection'] as $table) {
-      if ($this->db->schema()->tableExists($table) && $this->db->select($table,'r')->fields('r',['operation_id'])->range(0,1)->execute()->fetchField() !== FALSE) { return TRUE; }
+      if ($this->tableExists($table) && $this->db->select($table,'r')->fields('r',['operation_id'])->range(0,1)->execute()->fetchField() !== FALSE) { return TRUE; }
     }
     return FALSE;
   }

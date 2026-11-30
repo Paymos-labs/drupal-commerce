@@ -21,9 +21,9 @@ Kararlı sürümü kurmak ve `paymos/php-sdk:^1.12.0` bağımlılığını çöz
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-İsterseniz ayrı olarak sunulan manuel ZIP paketini de kurabilirsiniz. Paketteki `commerce_paymos` dizinini sitenizin katkılı modüller (`contributed modules`) dizinine çıkarın. Manuel paket, `vendor/` içinde `paymos/php-sdk` `1.11.0` sürümünü barındırır (`Paymos\Client` zaten otomatik yüklenmemişse `SdkBootstrap` bunu yükler); bu yüzden paketle gelen dosyaları bir arada tutun. Kurulumdan sonra Drupal'da Paymos modülünü etkinleştirin.
+İsterseniz ayrı olarak sunulan manuel ZIP paketini de kurabilirsiniz. Paketteki `commerce_paymos` dizinini sitenizin katkılı modüller (`contributed modules`) dizinine çıkarın. Manuel paket, `vendor/` içinde `paymos/php-sdk` `1.12.0+` sürümünü barındırır (`Paymos\Client` zaten otomatik yüklenmemişse `SdkBootstrap` bunu yükler); bu yüzden paketle gelen dosyaları bir arada tutun. Kurulumdan sonra Drupal'da Paymos modülünü etkinleştirin.
 
-Bir site manuel ZIP paketini başka bir Composer paketi tarafından global olarak zaten yüklenmiş daha eski bir `paymos/php-sdk` sürümüyle birlikte kullanıyorsa, `CheckoutService` `method_exists(InvoicePresentation::class, 'normalizeProducts')` kontrolünü yapar ve ödeme akışını bozmak yerine güvenli biçimde yalnızca tutar içeren (`amount-only`) fatura yüküne geri döner.
+Bir site manuel ZIP paketini başka bir Composer paketi tarafından global olarak zaten yüklenmiş daha eski bir `paymos/php-sdk` (< `1.12.0`) sürümüyle birlikte kullanıyorsa, Drupal durum denetimi (`hook_requirements`) `paymos/php-sdk:^1.12.0` yükseltmesi için uyumsuz SDK sürümünü bildirir; `CheckoutService` ise `method_exists(InvoicePresentation::class, 'normalizeProducts')` kontrolünü yapar ve ödeme akışını bozmak yerine güvenli biçimde yalnızca tutar içeren (`amount-only`) fatura yüküne geri döner.
 
 Modülü güncelledikten sonra Drupal önbelleğini yeniden oluşturun: `drush --uri=https://your-store.example cache:rebuild`.
 
@@ -75,7 +75,7 @@ Yetkili yöneticiler Drupal'daki iki korumalı noktadan iade başlatabilir ve iz
 
 ## Modülü kaldırma
 
-Mağazaya ait iade geçmişi kayıtları mevcutken `/admin/commerce/config/payment/paymos` üzerinden Paymos bağlantısını kesme işlemi engellenir. Veritabanında iade kayıtları veya sonuçlanmamış bekleyen Paymos ödemeleri bulunduğu sürece modülün kaldırılması engellenir (tamamlanmış faturalar ve webhook olay satırları bağlantıyı kesmeyi veya kaldırmayı engellemez). Kaldırmayı engelleyen bekleyen ödeme veya iade kaydı kalmadığında, modülü kaldırmak modüle ait şifrelenmiş kimlik bilgilerini siler ve yerel Drupal Commerce ödeme kayıtlarını korur.
+Mağazada sonuçlanmamış canlı iade işlemleri mevcutken `/admin/commerce/config/payment/paymos` üzerinden Paymos bağlantısını kesme işlemi engellenir. Veritabanında sonuçlanmamış canlı iade kayıtları veya bekleyen Paymos ödemeleri bulunduğu sürece modülün kaldırılması engellenir (tamamlanmış/nihai kayıtlar, Sandbox kayıtları, webhook olay satırları ve eski terk edilmiş ödeme taslakları bağlantıyı kesmeyi veya kaldırmayı engellemez). Kaldırmayı engelleyen bekleyen ödeme veya sonuçlanmamış canlı iade kaydı kalmadığında, modülü kaldırmak modüle ait şifrelenmiş kimlik bilgilerini siler ve yerel Drupal Commerce ödeme kayıtlarını korur.
 
 ## Daha fazla bilgi
 

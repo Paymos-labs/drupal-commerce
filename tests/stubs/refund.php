@@ -9,6 +9,13 @@ namespace {
   }
 }
 
+namespace Psr\Log {
+  if (!interface_exists(LoggerInterface::class)) {
+    interface LoggerInterface {
+      public function warning($message, array $context = []);
+    }
+  }
+}
 namespace Drupal\Core\Database {
   class IntegrityConstraintViolationException extends \RuntimeException {}
 }
@@ -47,6 +54,19 @@ namespace Drupal\commerce_price {
     public function getCurrencyCode() { return $this->currency; }
   }
 }
+namespace Drupal\commerce_order\Entity {
+  interface OrderInterface {
+    public const REFRESH_SKIP = 1;
+  }
+}
+namespace Drupal\commerce_order\Exception {
+  class OrderLockedSaveException extends \RuntimeException {}
+}
+namespace Drupal\commerce_payment {
+  interface PaymentOrderUpdaterInterface {
+    public function updateOrder($order, $save_order = FALSE);
+  }
+}
 namespace Drupal\commerce_payment\Entity {
   interface PaymentInterface {}
 }
@@ -55,7 +75,7 @@ namespace Drupal\commerce_payment\Exception {
 }
 namespace Drupal\commerce_payment\Plugin\Commerce\PaymentGateway {
   interface SupportsRefundsInterface {
-    public function refundPayment(\Drupal\commerce_payment\Entity\PaymentInterface $payment, \Drupal\commerce_price\Price $amount = NULL);
+    public function refundPayment(\Drupal\commerce_payment\Entity\PaymentInterface $payment, ?\Drupal\commerce_price\Price $amount = NULL);
     public function canRefundPayment(\Drupal\commerce_payment\Entity\PaymentInterface $payment);
   }
   class OffsitePaymentGatewayBase {
@@ -192,9 +212,17 @@ namespace PaymosDrupalRefundTest {
       }
       return new Result([['ENGINE'=>$this->engine]]);
     }
+    public $changedFields = [];
+    public $droppedIndexes = [];
     public function schema() { return $this; }
     public function tableExists($table) { return array_key_exists($table,$this->tables); }
     public function createTable($table,$definition) { $this->tables[$table] = []; }
+    public function fieldExists($table, $field) { return array_key_exists($table, $this->tables); }
+    public function indexExists($table, $index) { return array_key_exists($table, $this->tables); }
+    public function dropIndex($table, $index) { $this->droppedIndexes[] = [$table, $index]; }
+    public function changeField($table, $field, $fieldNew, $spec, $keysNew = []) {
+      $this->changedFields[$table . '.' . $field] = ['spec' => $spec, 'keys' => $keysNew];
+    }
   }
   final class StateValue {
     private $value;
@@ -210,6 +238,7 @@ namespace PaymosDrupalRefundTest {
   }
   final class Payment implements \Drupal\commerce_payment\Entity\PaymentInterface {
     public $gateway;
+    public $missingGateway = FALSE;
     public $amount = '100.00';
     public $refunded = '0';
     public $state = 'completed';
@@ -220,26 +249,74 @@ namespace PaymosDrupalRefundTest {
     public function getAmount() { return new Price($this->amount,'USD'); }
     public function getRefundedAmount() { return new Price($this->refunded,'USD'); }
     public function getRemoteId() { return 'inv_fixture'; }
-    public function getPaymentGateway() { return $this->gateway ?: new Gateway(); }
+    public function getPaymentGateway() { return $this->missingGateway ? NULL : ($this->gateway ?: new Gateway()); }
     public function getPaymentGatewayId() { return 'paymos'; }
     public function getPaymentGatewayMode() { return 'test'; }
     public function getState() { return new StateValue($this->state); }
     public function setRefundedAmount($price) { $this->refunded = $price->getNumber(); return $this; }
     public function setState($state) { $this->state = $state; return $this; }
     public function save() { $this->saves++; }
-    public function access($op,$account) { return $account->allowed; }
+    /** Models real Drupal Commerce 3.x PaymentAccessControlHandler ('update' is ALWAYS FALSE!). */
+    public function access($op, $account) {
+      if ($op === 'update') { return FALSE; }
+      if (!$account || empty($account->allowed) || !$account->hasPermission('administer commerce_payment')) {
+        return FALSE;
+      }
+      if ($op === 'view') { return TRUE; }
+      if ($op === 'refund') {
+        if (property_exists($account, 'refundAllowed') && !$account->refundAllowed) { return FALSE; }
+        $gateway = $this->getPaymentGateway();
+        $plugin = $gateway ? $gateway->getPlugin() : NULL;
+        return $plugin && method_exists($plugin, 'canRefundPayment') ? (bool) $plugin->canRefundPayment($this) : TRUE;
+      }
+      return FALSE;
+    }
   }
-  final class Order {
+  final class Order implements \Drupal\commerce_order\Entity\OrderInterface {
     public $data = [];
     public $stock = 7;
     public $state = 'completed';
+    public $paid = TRUE;
+    public $refreshState = NULL;
+    public $throwLockedOnSave = FALSE;
+    public $throwTransientOnSave = FALSE;
     public function id() { return '10'; }
     public function uuid() { return 'native-order-uuid'; }
-    public function isPaid() { return TRUE; }
+    public function isPaid() { return $this->paid; }
     public function getTotalPrice() { return new Price('100.00','USD'); }
     public function getData($key,$default) { return $this->data[$key] ?? $default; }
     public function setData($key,$value) { $this->data[$key] = $value; return $this; }
-    public function save() {}
+    public function setRefreshState($state) { $this->refreshState = $state; return $this; }
+    public function save() {
+      if ($this->throwLockedOnSave) {
+        throw new \Drupal\commerce_order\Exception\OrderLockedSaveException('order_locked');
+      }
+      if ($this->throwTransientOnSave) {
+        throw new \RuntimeException('mysql_server_has_gone_away');
+      }
+    }
+  }
+  final class OrderUpdater implements \Drupal\commerce_payment\PaymentOrderUpdaterInterface {
+    public $calls = [];
+    private $db;
+    private $entities;
+    public function __construct($db, $entities) { $this->db = $db; $this->entities = $entities; }
+    public function updateOrder($order, $save_order = FALSE) {
+      $payment = $this->entities->payments['1'] ?? NULL;
+      $this->calls[] = [
+        'order_id' => (string) $order->id(),
+        'save' => (bool) $save_order,
+        'in_transaction' => $this->db->inTransaction(),
+        'refresh_state' => $order->refreshState,
+        'payment_state' => $payment ? $payment->state : NULL,
+      ];
+      if ($payment) {
+        $order->paid = ($payment->state === 'completed');
+      }
+      if ($save_order) {
+        $order->save();
+      }
+    }
   }
   final class Storage extends \Drupal\Core\Entity\Sql\SqlContentEntityStorage {
     private $entities;
@@ -248,18 +325,44 @@ namespace PaymosDrupalRefundTest {
     public function resetCache($ids = []) {}
     public function load($id) {
       if ($this->kind === 'commerce_currency') { return new class { public function getFractionDigits() { return 2; } }; }
+      if ($this->kind === 'commerce_order') { $this->entities->orderLoads[] = ['load', (string) $id]; }
       $map = $this->kind === 'commerce_payment' ? $this->entities->payments : $this->entities->orders;
       return $map[$id] ?? NULL;
+    }
+    public function loadUnchanged($id) {
+      if ($this->kind === 'commerce_order') { $this->entities->orderLoads[] = ['loadUnchanged', (string) $id]; }
+      $map = $this->kind === 'commerce_payment' ? $this->entities->payments : $this->entities->orders;
+      return $map[$id] ?? NULL;
+    }
+    public function loadForUpdate($id) {
+      if ($this->entities->throwLockedOnLoadForUpdate) {
+        throw new \Drupal\commerce_order\Exception\OrderLockedSaveException('load_for_update_locked');
+      }
+      $this->entities->orderLoads[] = ['loadForUpdate', (string) $id];
+      $this->entities->lockedOrders[(int) $id] = TRUE;
+      return $this->entities->orders[(string) $id] ?? NULL;
+    }
+    public function releaseLock($id) {
+      unset($this->entities->lockedOrders[(int) $id]);
+      $this->entities->releasedLocks[] = (int) $id;
     }
     public function loadByProperties($properties) { return $this->entities->payments; }
   }
   final class Entities {
     public $payments;
     public $orders;
+    public $orderLoads = [];
+    public $lockedOrders = [];
+    public $releasedLocks = [];
+    public $throwLockedOnLoadForUpdate = FALSE;
     public function __construct() { $this->payments = ['1'=>new Payment()]; $this->orders = ['10'=>new Order()]; }
     public function getStorage($kind) { return new Storage($this,$kind); }
   }
   final class Config {
     public function get($key) { return $key === 'uuid' ? 'installation-fixture-uuid' : $this; }
+  }
+  final class RefundLogger implements \Psr\Log\LoggerInterface {
+    public $warnings = [];
+    public function warning($message, array $context = []) { $this->warnings[] = [$message, $context]; }
   }
 }

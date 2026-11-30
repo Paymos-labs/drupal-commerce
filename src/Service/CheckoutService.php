@@ -157,7 +157,7 @@ final class CheckoutService {
     if (!is_string($url) || preg_match('/[\x00-\x20\x7f]/', $url)) { return FALSE; }
     $p = parse_url($url);
     return is_array($p) && strtolower($p['scheme'] ?? '') === 'https'
-      && in_array(strtolower($p['host'] ?? ''), ['checkout.paymos.io', 'checkout-local.paymos.io'], TRUE)
-      && !isset($p['user']) && !isset($p['pass']) && (!isset($p['port']) || $p['port'] === 443);
+      && strtolower($p['host'] ?? '') === 'checkout.paymos.io'
+      && !isset($p['user']) && !isset($p['pass']) && (!isset($p['port']) || (int) $p['port'] === 443);
   }
 }

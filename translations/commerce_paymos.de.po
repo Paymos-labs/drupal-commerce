@@ -98,3 +98,63 @@ msgstr "Die Paymos-Erstattungsanfrage konnte nicht abgeschlossen werden. Prüfen
 
 msgid "Copy these addresses once into Success URL and Fail URL in your existing Paymos project. They let the checkout’s Back to store link return the buyer to Drupal Commerce."
 msgstr "Tragen Sie diese Adressen einmal unter Success URL und Fail URL in Ihrem bestehenden Paymos-Projekt ein. Der Link zur Rückkehr in den Shop auf der Zahlungsseite führt dann zu Drupal Commerce."
+
+
+msgid "Paymos"
+msgstr "Paymos"
+
+
+msgid "Pay with stablecoins"
+msgstr "Mit Stablecoins bezahlen"
+
+
+msgid "Sandbox"
+msgstr "Sandbox"
+
+
+msgid "Live"
+msgstr "Live"
+
+
+msgid "Payment verification is pending. Wait a moment, then check again."
+msgstr "Die Zahlungsprüfung steht noch aus. Warten Sie einen Moment und prüfen Sie es dann erneut."
+
+
+msgid "Refund type"
+msgstr "Erstattungsart"
+
+
+msgid "View on Paymos settings page"
+msgstr "Auf der Paymos-Einstellungsseite anzeigen"
+
+
+msgid "Select either a full refund or an overpayment refund."
+msgstr "Wählen Sie entweder eine vollständige Erstattung oder die Erstattung einer Überzahlung."
+
+
+msgid "A refund request with a different mode is already in progress for this form."
+msgstr "Für dieses Formular läuft bereits eine Erstattungsanfrage in einem anderen Modus."
+
+
+msgid "Cannot disconnect Paymos while unresolved refund operations exist for this store."
+msgstr "Paymos kann nicht getrennt werden, solange noch offene Erstattungsvorgänge für diesen Shop bestehen."
+
+
+msgid "Cannot uninstall Paymos while unresolved refund records exist in the database"
+msgstr "Paymos kann nicht deinstalliert werden, solange offene Erstattungsdatensätze in der Datenbank vorliegen"
+
+
+msgid "Finish pending Paymos payments before uninstalling this module"
+msgstr "Schließen Sie ausstehende Paymos-Zahlungen ab, bevor Sie dieses Modul deinstallieren"
+
+
+msgid "Disconnect the current Paymos project before connecting a different project."
+msgstr "Trennen Sie zuerst das aktuelle Paymos-Projekt, bevor Sie ein anderes Projekt verbinden."
+
+
+msgid "Stored Paymos credentials cannot be used on this store URL or protocol. Reconnect the same project over HTTPS or disconnect Paymos first."
+msgstr "Die gespeicherten Paymos-Zugangsdaten können unter dieser Shop-URL oder diesem Protokoll nicht verwendet werden. Verbinden Sie dasselbe Projekt erneut über HTTPS oder trennen Sie Paymos zuerst."
+
+
+msgid "Retry or check status"
+msgstr "Erneut versuchen oder Status prüfen"

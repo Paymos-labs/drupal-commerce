@@ -2,13 +2,13 @@
 
 /** @file Paymos native Drupal scheduler integration. */
 
-\Drupal\commerce_paymos\SdkBootstrap::register();
+\Drupal\commerce_paymos\SdkBootstrap::tryRegister();
 
 /** Use bundled translations regardless of the module's installation directory. */
 function commerce_paymos_locale_translation_projects_alter(array &$projects): void {
-  if (isset($projects['commerce_paymos'])) {
+  if (isset($projects['commerce_paymos']) && is_array($projects['commerce_paymos'])) {
     $path = \Drupal::service('extension.list.module')->getPath('commerce_paymos');
-    $projects['commerce_paymos']->info['interface translation server pattern'] = $path . '/translations/commerce_paymos.%language.po';
+    $projects['commerce_paymos']['info']['interface translation server pattern'] = $path . '/translations/commerce_paymos.%language.po';
   }
 }
 

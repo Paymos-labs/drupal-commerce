@@ -21,9 +21,9 @@ Utilice Composer para instalar la versión estable y resolver `paymos/php-sdk:^1
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-También puede instalar el paquete ZIP manual independiente. Extraiga su directorio `commerce_paymos` dentro del directorio de módulos contribuidos de su sitio. El paquete manual incluye `paymos/php-sdk` `1.11.0` dentro de `vendor/` (`SdkBootstrap` lo carga cuando `Paymos\Client` aún no está en el autoloader), por lo que debe mantener juntos los archivos incluidos. Habilite el módulo Paymos en Drupal después de instalarlo.
+También puede instalar el paquete ZIP manual independiente. Extraiga su directorio `commerce_paymos` dentro del directorio de módulos contribuidos de su sitio. El paquete manual incluye `paymos/php-sdk` `1.12.0+` dentro de `vendor/` (`SdkBootstrap` lo carga cuando `Paymos\Client` aún no está en el autoloader), por lo que debe mantener juntos los archivos incluidos. Habilite el módulo Paymos en Drupal después de instalarlo.
 
-Si un sitio utiliza el ZIP manual junto con una versión anterior de `paymos/php-sdk` ya cargada globalmente por otro paquete de Composer, `CheckoutService` comprueba `method_exists(InvoicePresentation::class, 'normalizeProducts')` y recurre de forma segura a un payload de factura `amount-only` en lugar de hacer fallar el checkout.
+Si un sitio utiliza el ZIP manual junto con una versión anterior de `paymos/php-sdk` (< `1.12.0`) ya cargada globalmente por otro paquete de Composer, la comprobación de estado de Drupal (`hook_requirements`) informa la versión incompatible para actualizar a `paymos/php-sdk:^1.12.0`, mientras `CheckoutService` comprueba `method_exists(InvoicePresentation::class, 'normalizeProducts')` y recurre de forma segura a un payload de factura `amount-only` en lugar de hacer fallar el checkout.
 
 Después de actualizar el módulo, reconstruya la caché de Drupal: `drush --uri=https://your-store.example cache:rebuild`.
 
@@ -75,7 +75,7 @@ Las notificaciones webhook firmadas en `/paymos/webhook` y la conciliación por 
 
 ## Desinstalar el módulo
 
-La desconexión de Paymos en `/admin/commerce/config/payment/paymos` queda bloqueada mientras existan registros de historial de reembolsos en la tienda. La desinstalación del módulo queda bloqueada mientras existan registros de reembolso o pagos Paymos pendientes sin resolver en la base de datos (las facturas completadas y las filas de eventos webhook no bloquean la desconexión ni la desinstalación). Cuando no haya pagos pendientes ni registros de reembolso que impidan retirarlo, la desinstalación elimina las credenciales cifradas del módulo y conserva los registros nativos de pago de Drupal Commerce.
+La desconexión de Paymos en `/admin/commerce/config/payment/paymos` queda bloqueada mientras existan operaciones de reembolso en vivo sin resolver para la tienda. La desinstalación del módulo queda bloqueada mientras existan registros de reembolso en vivo sin resolver o pagos Paymos pendientes en la base de datos (los registros completados/terminales, los registros de Sandbox, las filas de eventos webhook y los borradores de checkout abandonados no bloquean la desconexión ni la desinstalación). Cuando no haya pagos pendientes ni registros de reembolso en vivo sin resolver que impidan retirarlo, la desinstalación elimina las credenciales cifradas del módulo y conserva los registros nativos de pago de Drupal Commerce.
 
 ## Más información
 

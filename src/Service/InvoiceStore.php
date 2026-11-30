@@ -19,10 +19,17 @@ final class InvoiceStore implements PaymentStoreInterface {
   /** Key-value collection: replaced invoice id => order id (48-01). */
   private const PREVIOUS_INVOICES = 'commerce_paymos.previous_invoice';
 
+  /** Late-payment monitoring cutoff for expired/underpaid invoices (14 days). */
+  private const LATE_PAYMENT_WINDOW = 1209600;
+
   public function __construct(private Connection $db, private EntityTypeManagerInterface $entities,
     private LockBackendInterface $locks, private TimeInterface $time,
     private PaymentOrderUpdaterInterface $paymentOrderUpdater,
     private ?KeyValueFactoryInterface $keyValue = NULL) {}
+
+  private function hasTable(string $table): bool {
+    return !method_exists($this->db, 'schema') || $this->db->schema()->tableExists($table);
+  }
 
   /** The database key-value backend shares the connection, so writes join the open transaction. */
   private function previousInvoices(): KeyValueStoreInterface {
@@ -52,16 +59,88 @@ final class InvoiceStore implements PaymentStoreInterface {
     // Drupal commits on transaction-object destruction before control returns.
   }
 
-  private function order(string $orderId): OrderInterface {
+  private function loadOrderReadOnly(string $orderId): OrderInterface {
     $storage = $this->entities->getStorage('commerce_order');
-    $storage->resetCache([$orderId]);
-    $order = $storage->load($orderId);
+    if (method_exists($storage, 'loadUnchanged')) {
+      $order = $storage->loadUnchanged($orderId);
+    }
+    else {
+      $storage->resetCache([$orderId]);
+      $order = $storage->load($orderId);
+    }
     if (!$order instanceof OrderInterface) { throw new \RuntimeException('paymos_order_missing'); }
     return $order;
   }
 
+  private static function isOrderLockException(\Throwable $e): bool {
+    for ($cur = $e; $cur !== NULL; $cur = $cur->getPrevious()) {
+      if (is_a($cur, 'Drupal\\commerce_order\\Exception\\OrderLockedSaveException')
+        || is_a($cur, 'Drupal\\commerce_order\\Exception\\OrderVersionMismatchException')
+        || is_a($cur, 'Drupal\\Core\\Lock\\LockAcquiringException')) {
+        return TRUE;
+      }
+    }
+    return FALSE;
+  }
+
+  private function releaseOrderLock(object $storage, int $orderId): void {
+    try {
+      if (method_exists($storage, 'releaseLock')) {
+        $storage->releaseLock($orderId);
+      }
+      elseif (method_exists($storage, 'releaseUpdateLock')) {
+        $storage->releaseUpdateLock($orderId);
+      }
+    }
+    catch (\Throwable $ignored) {}
+  }
+
+  private function withLockedOrder(string $orderId, callable $action): mixed {
+    $storage = $this->entities->getStorage('commerce_order');
+    $usedForUpdate = FALSE;
+    try {
+      if (method_exists($storage, 'loadForUpdate')) {
+        $order = $storage->loadForUpdate((int) $orderId);
+        $usedForUpdate = TRUE;
+      }
+      else {
+        $order = $this->loadOrderReadOnly($orderId);
+      }
+    }
+    catch (\Throwable $e) {
+      if (self::isOrderLockException($e)) {
+        throw new PaymentBusyException('paymos_order_locked', 0, $e);
+      }
+      throw $e;
+    }
+    if (!$order instanceof OrderInterface) {
+      if ($usedForUpdate) {
+        $this->releaseOrderLock($storage, (int) $orderId);
+      }
+      throw new \RuntimeException('paymos_order_missing');
+    }
+    if (method_exists($order, 'setRefreshState')) {
+      $skip = defined(OrderInterface::class . '::REFRESH_SKIP') ? OrderInterface::REFRESH_SKIP : 1;
+      $order->setRefreshState($skip);
+    }
+    try {
+      return $action($order);
+    }
+    catch (\Throwable $e) {
+      if (self::isOrderLockException($e)) {
+        throw new PaymentBusyException('paymos_order_locked', 0, $e);
+      }
+      throw $e;
+    }
+    finally {
+      if ($usedForUpdate) {
+        $this->releaseOrderLock($storage, (int) $orderId);
+      }
+    }
+  }
+
   public function snapshot(string $orderId): array {
-    $order = $this->order($orderId);
+    $order = $this->loadOrderReadOnly($orderId);
     $balance = $order->getBalance();
     if ($balance === NULL) { throw new \RuntimeException('paymos_order_has_no_total'); }
     $items = [];
@@ -152,7 +231,7 @@ final class InvoiceStore implements PaymentStoreInterface {
     if ($invoiceId === '') { return NULL; }
     $data = $this->db->select('commerce_paymos_invoice','i')->fields('i',['data'])
       ->condition('invoice_id',$invoiceId)->execute()->fetchField();
-    if ($data === FALSE) {
+    if ($data === FALSE && $this->hasTable('commerce_paymos_invoice_history')) {
       $data = $this->db->select('commerce_paymos_invoice_history','i')->fields('i',['data'])
         ->condition('invoice_id',$invoiceId)->execute()->fetchField();
     }
@@ -187,6 +266,7 @@ final class InvoiceStore implements PaymentStoreInterface {
 
   public function saveHistory(array $record): void {
     if (empty($record['invoice_id'])) { throw new \InvalidArgumentException('paymos_history_requires_invoice'); }
+    if (!$this->hasTable('commerce_paymos_invoice_history')) { return; }
     $this->db->merge('commerce_paymos_invoice_history')->key('invoice_id',$record['invoice_id'])->fields([
       'order_id'=>$record['order_id'], 'data'=>json_encode($record,JSON_THROW_ON_ERROR),
       'late_noted'=>empty($record['late_noted'])?0:1, 'status'=>$record['status'],
@@ -195,8 +275,9 @@ final class InvoiceStore implements PaymentStoreInterface {
   }
 
   public function commitEvent(string $eventId): void {
-    $this->db->insert('commerce_paymos_event')->fields(['event_id'=>$eventId,
-      'committed'=>$this->time->getCurrentTime()])->execute();
+    $this->db->merge('commerce_paymos_event')->key('event_id', $eventId)->fields([
+      'committed' => $this->time->getCurrentTime(),
+    ])->execute();
   }
 
   public function complete(array $record, array $invoice): void {
@@ -219,27 +300,100 @@ final class InvoiceStore implements PaymentStoreInterface {
     }
     // Commerce otherwise defers total_paid and order placement until teardown,
     // outside the transaction containing this payment and the dedup receipt.
-    $this->paymentOrderUpdater->updateOrder($this->order($record['order_id']), TRUE);
+    $this->withLockedOrder($record['order_id'], function (OrderInterface $order): void {
+      $this->paymentOrderUpdater->updateOrder($order, TRUE);
+    });
   }
 
   public function note(string $orderId, string $code): void {
-    $order = $this->order($orderId);
-    $notes = $order->getData('paymos_notes',[]);
-    $notes[] = ['code'=>$code,'time'=>$this->time->getCurrentTime()];
-    $order->setData('paymos_notes',$notes)->save();
+    $this->withLockedOrder($orderId, function (OrderInterface $order) use ($code): void {
+      $notes = $order->getData('paymos_notes', []);
+      $notes[] = ['code' => $code, 'time' => $this->time->getCurrentTime()];
+      $order->setData('paymos_notes', $notes)->save();
+    });
+  }
+
+  private static function rowField(object|array $row, string $field, mixed $default = NULL): mixed {
+    if (is_array($row)) {
+      return $row[$field] ?? $default;
+    }
+    return $row->$field ?? $default;
   }
 
   public function pending(int $since, int $limit): array {
-    $limit = min(50,max(1,$limit));
-    $rows = $this->db->select('commerce_paymos_invoice','i')->fields('i',['data','checked'])
-      ->condition('credited',0)->condition('updated',$since,'>=')->orderBy('checked')->orderBy('order_id')
-      ->range(0,$limit)->execute()->fetchAll(\PDO::FETCH_ASSOC);
-    $history = $this->db->select('commerce_paymos_invoice_history','i')->fields('i',['data','checked'])
-      ->condition('late_noted',0)->condition('status',['expired','underpaid'],'IN')
-      ->orderBy('checked')->orderBy('invoice_id')->range(0,$limit)->execute()->fetchAll(\PDO::FETCH_ASSOC);
-    $rows = array_merge($rows,$history);
-    usort($rows,static fn($a,$b)=>(int)$a['checked']<=>(int)$b['checked']);
-    return array_map(static fn($row)=>json_decode($row['data'],TRUE,512,JSON_THROW_ON_ERROR),array_slice($rows,0,$limit));
+    $limit = min(50, max(1, $limit));
+    if (!$this->hasTable('commerce_paymos_invoice')) {
+      return [];
+    }
+    $now = $this->time->getCurrentTime();
+    $lateCutoff = max($since, $now - self::LATE_PAYMENT_WINDOW);
+    $active = [];
+    $lateWatch = [];
+
+    $batchSize = max(50, $limit * 4);
+    $offset = 0;
+    $maxScan = 2000;
+    while ($offset < $maxScan && count($active) < $limit) {
+      $rows = $this->db->select('commerce_paymos_invoice', 'i')->fields('i', ['data', 'checked', 'updated'])
+        ->condition('credited', 0)->condition('updated', $since, '>=')
+        ->orderBy('checked')->orderBy('order_id')
+        ->range($offset, $batchSize)->execute()->fetchAll();
+      if (!$rows) {
+        break;
+      }
+      foreach ($rows as $row) {
+        $raw = (string) self::rowField($row, 'data', '');
+        if ($raw === '') {
+          continue;
+        }
+        $record = json_decode($raw, TRUE, 512, JSON_THROW_ON_ERROR);
+        $status = strtolower((string) ($record['status'] ?? ''));
+        if ($status === 'cancelled') {
+          continue;
+        }
+        $checked = (int) self::rowField($row, 'checked', 0);
+        $updated = (int) self::rowField($row, 'updated', 0);
+        if (in_array($status, ['expired', 'underpaid'], TRUE)) {
+          if (!empty($record['late_noted']) || ($updated > 0 && $updated < $lateCutoff)) {
+            continue;
+          }
+          $lateWatch[] = ['checked' => $checked, 'record' => $record];
+        }
+        else {
+          $active[] = ['checked' => $checked, 'record' => $record];
+        }
+      }
+      if (count($rows) < $batchSize) {
+        break;
+      }
+      $offset += $batchSize;
+    }
+
+    if ($this->hasTable('commerce_paymos_invoice_history') && count($active) < $limit) {
+      $historyRows = $this->db->select('commerce_paymos_invoice_history', 'i')
+        ->fields('i', ['data', 'checked', 'updated'])
+        ->condition('late_noted', 0)
+        ->condition('status', ['expired', 'underpaid'], 'IN')
+        ->condition('updated', $lateCutoff, '>=')
+        ->orderBy('checked')->orderBy('invoice_id')
+        ->range(0, $limit)->execute()->fetchAll();
+      foreach ($historyRows as $row) {
+        $raw = (string) self::rowField($row, 'data', '');
+        if ($raw === '') {
+          continue;
+        }
+        $record = json_decode($raw, TRUE, 512, JSON_THROW_ON_ERROR);
+        if (!empty($record['late_noted'])) {
+          continue;
+        }
+        $lateWatch[] = ['checked' => (int) self::rowField($row, 'checked', 0), 'record' => $record];
+      }
+    }
+
+    usort($active, static fn($a, $b) => $a['checked'] <=> $b['checked']);
+    usort($lateWatch, static fn($a, $b) => $a['checked'] <=> $b['checked']);
+    $merged = array_slice(array_merge($active, $lateWatch), 0, $limit);
+    return array_map(static fn($item) => $item['record'], $merged);
   }
 
   public function markChecked(string $orderId, string $invoiceId = ''): void {
@@ -248,7 +402,7 @@ final class InvoiceStore implements PaymentStoreInterface {
       ->condition('order_id',$orderId);
     if ($invoiceId !== '') { $query->condition('invoice_id',$invoiceId); }
     $query->execute();
-    if ($invoiceId !== '') {
+    if ($invoiceId !== '' && $this->hasTable('commerce_paymos_invoice_history')) {
       $this->db->update('commerce_paymos_invoice_history')->fields(['checked'=>$this->time->getCurrentTime()])
         ->condition('order_id',$orderId)->condition('invoice_id',$invoiceId)->execute();
     }

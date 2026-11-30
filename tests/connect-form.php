@@ -15,6 +15,11 @@ namespace Drupal\Core\Form {
 }
 
 namespace {
+    error_reporting(E_ALL);
+    set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+        if (!(error_reporting() & $severity)) { return FALSE; }
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    });
     class Drupal {
         public static $services = [];
         public static function service($name) { return self::$services[$name]; }

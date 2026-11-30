@@ -2,6 +2,12 @@
 
 declare(strict_types=1);
 
+error_reporting(E_ALL);
+set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
+  if (!(error_reporting() & $severity)) { return FALSE; }
+  throw new ErrorException($message, 0, $severity, $file, $line);
+});
+
 require_once __DIR__ . '/stubs/refund.php';
 $root = dirname(__DIR__);
 $sdkEnv = getenv('PAYMOS_SDK_SRC');
@@ -26,11 +32,11 @@ spl_autoload_register(static function ($class) use ($root, $sdk) {
   }
 });
 
-use Drupal\commerce_paymos\Service\{ClientFactoryInterface, PaymentStoreInterface, RefundAdapter, RefundIntentStore, RefundNativeGateway};
+use Drupal\commerce_paymos\Service\{ClientFactoryInterface, PaymentBusyException, PaymentStoreInterface, RefundAdapter, RefundIntentStore, RefundNativeGateway};
 use Paymos\{Client, ClientConfig};
 use Paymos\Http\{HttpResponse, TransportInterface};
 use Paymos\Plugin\{EffectClaim, RefundIntent, RefundStates, VerifiedRefund};
-use PaymosDrupalRefundTest\{Clock, Config, Database, Entities};
+use PaymosDrupalRefundTest\{Clock, Config, Database, Entities, OrderUpdater, RefundLogger};
 
 function refundExpect($value, $message): void { if (!$value) { throw new RuntimeException($message); } }
 function refundThrows(callable $action, string $reason = ''): void {
@@ -111,9 +117,11 @@ function refundFixture(): array {
   $db = new Database(); $entities = new Entities(); $db->entities = $entities; $clock = new Clock();
   $db->tables['commerce_payment'] = [['payment_id'=>'1','order_id'=>'10']]; $db->tables['commerce_order'] = [['order_id'=>'10']];
   $store = new RefundIntentStore($db,$clock); $provider = new RefundProvider($db); $clients = new RefundClients($provider);
-  $invoices = new RefundInvoices(); $native = new RefundNativeGateway($entities,$invoices,$db,$store);
-  $adapter = new RefundAdapter($store,$native,$clients,new Config());
-  return [$adapter,$store,$provider,$entities,$clients,$db,$clock,$native,$invoices];
+  $invoices = new RefundInvoices(); $updater = new OrderUpdater($db,$entities);
+  $native = new RefundNativeGateway($entities,$invoices,$db,$store,$updater);
+  $logger = new RefundLogger();
+  $adapter = new RefundAdapter($store,$native,$clients,new Config(),$logger);
+  return [$adapter,$store,$provider,$entities,$clients,$db,$clock,$native,$invoices,$updater,$logger];
 }
 function refundToken($digit): string { return 'token-fixture-000000000' . $digit; }
 
@@ -405,6 +413,152 @@ $refundTests['drupal_sources_contain_no_placeholder_copy'] = static function () 
   $adapter->reconcile($over->operationId());
   $note = reset($entities->orders['10']->data['paymos_refund_notes']);
   refundExpect(($note['code'] ?? '') === 'paymos_overpayment_refund','Overpayment note uses clean production code');
+};
+
+$refundTests['bug2_real_commerce_access_null_gateway_and_unknown_retry'] = static function () {
+  list($adapter,$store,$provider,$entities,$clients,$db,$clock,$native) = refundFixture();
+  $gateway = new \Drupal\commerce_paymos\Plugin\Commerce\PaymentGateway\Paymos();
+  $property = new ReflectionProperty($gateway,'refunds');
+  $property->setValue($gateway,$adapter);
+  $payment = $entities->payments['1'];
+  $payment->gateway = new \PaymosDrupalRefundTest\Gateway($gateway);
+  $account = new class {
+    public $allowed = TRUE;
+    public $refundAllowed = TRUE;
+    public function hasPermission($permission) { return $this->allowed && $permission === 'administer commerce_payment'; }
+  };
+  // Verify stub truly models Commerce 3.x where access('update') is ALWAYS FALSE.
+  refundExpect($payment->access('update', $account) === FALSE, 'Commerce 3.x payment update access must be FALSE');
+  // Custom hook denying 'refund' must block new intents.
+  $account->refundAllowed = FALSE;
+  refundThrows(static function () use ($gateway,$payment,$account) {
+    $gateway->requestRefund($payment,'full',refundToken(1),$account);
+  }, 'do not have permission to refund this Paymos payment');
+  $account->refundAllowed = TRUE;
+  // Null gateway must throw PaymentGatewayException cleanly (not fatal null dereference).
+  $payment->missingGateway = TRUE;
+  refundThrows(static function () use ($gateway,$payment,$account) {
+    $gateway->requestRefund($payment,'full',refundToken(1),$account);
+  }, 'do not have permission to refund this Paymos payment');
+  refundThrows(static function () use ($native) { $native->mapping('1'); }, 'mapping');
+  $payment->missingGateway = FALSE;
+  // Timeout -> unknown intent -> same-token retry succeeds even though canRefundPayment() is FALSE!
+  $provider->timeout = TRUE;
+  $first = $gateway->requestRefund($payment,'full',refundToken(1),$account);
+  refundExpect($first->cashState() === 'unknown' && !$gateway->canRefundPayment($payment), 'Unknown intent disables new refunds');
+  $second = $gateway->requestRefund($payment,'full',refundToken(1),$account);
+  refundExpect($second->operationId() === $first->operationId() && $second->cashState() === 'created', 'Same-token retry recovers unknown intent');
+};
+
+$refundTests['bug4_and_bug7_sync_order_updater_load_for_update_and_lock_mapping'] = static function () {
+  list($adapter,$store,$provider,$entities,$clients,$db,$clock,$native,$invoices,$updater) = refundFixture();
+  $provider->status = 'completed';
+  $intent = $adapter->request('1','full',refundToken(1));
+  refundExpect(count($updater->calls) === 1, 'Full refund synchronously updates order');
+  refundExpect($updater->calls[0]['save'] === TRUE && $updater->calls[0]['in_transaction'] === TRUE, 'OrderUpdater runs with save=TRUE inside SQL transaction');
+  refundExpect($updater->calls[0]['refresh_state'] === \Drupal\commerce_order\Entity\OrderInterface::REFRESH_SKIP, 'Order mutation sets REFRESH_SKIP');
+  refundExpect($entities->orders['10']->paid === FALSE, 'Order is unpaid after full refund');
+  refundExpect($entities->lockedOrders === [] && in_array(10, $entities->releasedLocks, TRUE), 'loadForUpdate lock released in finally');
+  // Verify read-only snapshot used loadUnchanged rather than plain load().
+  $loadMethods = array_column($entities->orderLoads, 0);
+  refundExpect(in_array('loadUnchanged', $loadMethods, TRUE) && !in_array('load', $loadMethods, TRUE), 'Snapshots use loadUnchanged without triggering OrderRefresh');
+  // Reorg rewind also synchronously calls OrderUpdater inside SQL tx.
+  $provider->setStatus($intent->withdrawalId(), 'signed');
+  $adapter->reconcile($intent->operationId());
+  refundExpect(count($updater->calls) === 2 && $updater->calls[1]['in_transaction'] === TRUE && $entities->orders['10']->paid === TRUE, 'Reorg rewind synchronously updates order back to paid');
+  // OrderLockedSaveException during sync maps to PaymentBusyException and does NOT quarantine to NATIVE_REVIEW (Bug #4 + #11).
+  $entities->orders['10']->throwLockedOnSave = TRUE;
+  $provider->setStatus($intent->withdrawalId(), 'completed');
+  $gotBusy = FALSE;
+  try { $adapter->reconcile($intent->operationId()); }
+  catch (PaymentBusyException $e) { $gotBusy = TRUE; }
+  refundExpect($gotBusy, 'OrderLockedSaveException maps to PaymentBusyException');
+  refundExpect($store->getIntent($intent->operationId())->projectionState() !== RefundStates::NATIVE_REVIEW, 'Transient OrderLockedSaveException must NOT quarantine to NATIVE_REVIEW');
+  refundExpect($entities->lockedOrders === [], 'Order lock released even after OrderLockedSaveException');
+  // Transient non-deterministic RuntimeException (e.g., DB disconnect during sync) must ALSO re-throw without quarantining!
+  $entities->orders['10']->throwLockedOnSave = FALSE;
+  $entities->orders['10']->throwTransientOnSave = TRUE;
+  $gotTransient = FALSE;
+  try { $adapter->reconcile($intent->operationId()); }
+  catch (RuntimeException $e) { $gotTransient = ($e->getMessage() === 'mysql_server_has_gone_away'); }
+  refundExpect($gotTransient, 'Transient DB RuntimeException re-thrown from reconcile()');
+  refundExpect($store->getIntent($intent->operationId())->projectionState() !== RefundStates::NATIVE_REVIEW, 'Transient DB RuntimeException must NOT quarantine to NATIVE_REVIEW');
+};
+
+$refundTests['bug8_and_bug11_no_backoff_burn_on_binding_error_and_atomic_schedule'] = static function () {
+  list($adapter,$store,$provider,$entities,$clients,$db,$clock,$native,$invoices,$updater,$logger) = refundFixture();
+  $intent = $adapter->request('1','full',refundToken(1));
+  $checksBefore = (int) $store->getIntent($intent->operationId())->toArray()['checks'];
+  $clock->now += 120;
+  // Simulate paymos_https_required during CLI cron run.
+  $throwingClients = new class implements ClientFactoryInterface {
+    public function configuration(string $environment): array { throw new RuntimeException('paymos_https_required'); }
+    public function create(string $environment): Client { throw new RuntimeException('paymos_https_required'); }
+  };
+  $cliAdapter = new RefundAdapter($store, $native, $throwingClients, new Config(), $logger);
+  $cliAdapter->run();
+  $checksAfter = (int) $store->getIntent($intent->operationId())->toArray()['checks'];
+  refundExpect($checksAfter === $checksBefore, 'CLI binding error must not burn refund backoff checks');
+  refundExpect(count($logger->warnings) >= 1, 'CLI binding error logs a clear warning');
+  // Verify schedule() writes both data and due atomically inside a transaction.
+  $store->withPaymentLock('1', static function () use ($store, $intent, $db): void {
+    $beforeDue = $db->tables['commerce_paymos_refund'][0]['due'];
+    $store->schedule($intent->operationId());
+    $afterDue = $db->tables['commerce_paymos_refund'][0]['due'];
+    refundExpect($afterDue > $beforeDue && !$db->inTransaction(), 'schedule() commits due atomically');
+  });
+};
+
+$refundTests['bug12_refund_store_handles_missing_tables_before_updb'] = static function () {
+  $db = new Database(); $db->tables = []; $clock = new Clock();
+  $store = new RefundIntentStore($db, $clock);
+  refundExpect($store->listDue(new DateTimeImmutable(), 10, NULL)->items() === [], 'listDue returns empty before updb');
+  refundExpect($store->externalDue(new DateTimeImmutable(), 10) === [], 'externalDue returns empty before updb');
+  refundExpect($store->forPayment('1') === [], 'forPayment returns empty before updb');
+  refundExpect($store->findByRequestToken('inst', 'tok') === NULL, 'findByRequestToken returns NULL before updb');
+  refundExpect($store->marker('op') === NULL, 'marker returns NULL before updb');
+  refundExpect(!$store->hasUnresolvedRefunds(), 'hasUnresolvedRefunds returns FALSE before updb');
+};
+
+$refundTests['bug20_has_unresolved_refunds_allows_terminal_and_sandbox'] = static function () {
+  list($adapter,$store,$provider,$entities,$clients,$db) = refundFixture();
+  // Sandbox unresolved intent must not lock merchant out permanently.
+  $provider->timeout = TRUE;
+  $adapter->request('1','full',refundToken(1));
+  refundExpect(!$store->hasUnresolvedRefunds(), 'Sandbox refund does not block disconnect');
+  // Live unresolved intent MUST block disconnect.
+  $row = json_decode($db->tables['commerce_paymos_refund'][0]['data'], TRUE);
+  $row['environment'] = 'live';
+  $db->tables['commerce_paymos_refund'][0]['data'] = json_encode($row);
+  refundExpect($store->hasUnresolvedRefunds(), 'Live unknown refund blocks disconnect');
+  // Once live intent reaches completed + applied (terminal), disconnect is allowed.
+  $row['cash_state'] = RefundStates::COMPLETED;
+  $row['projection_state'] = RefundStates::PROJECTION_APPLIED;
+  $db->tables['commerce_paymos_refund'][0]['data'] = json_encode($row);
+  refundExpect(!$store->hasUnresolvedRefunds(), 'Terminal live refund allows disconnect');
+  // Live NATIVE_REVIEW still blocks.
+  $row['projection_state'] = RefundStates::NATIVE_REVIEW;
+  $db->tables['commerce_paymos_refund'][0]['data'] = json_encode($row);
+  refundExpect($store->hasUnresolvedRefunds(), 'Live native_review blocks disconnect');
+};
+
+$refundTests['bug26_schema_big_timestamps_and_update_10003'] = static function () {
+  require_once dirname(__DIR__) . '/commerce_paymos.install';
+  $schema = commerce_paymos_schema();
+  refundExpect(($schema['commerce_paymos_invoice']['fields']['updated']['size'] ?? '') === 'big', 'invoice.updated is big int');
+  refundExpect(($schema['commerce_paymos_invoice']['fields']['checked']['size'] ?? '') === 'big', 'invoice.checked is big int');
+  refundExpect(($schema['commerce_paymos_event']['fields']['committed']['size'] ?? '') === 'big', 'event.committed is big int');
+  refundExpect(($schema['commerce_paymos_invoice_history']['fields']['updated']['size'] ?? '') === 'big', 'history.updated is big int');
+  refundExpect(($schema['commerce_paymos_invoice_history']['fields']['checked']['size'] ?? '') === 'big', 'history.checked is big int');
+  $db = new Database();
+  $db->tables = ['commerce_paymos_invoice' => [], 'commerce_paymos_event' => [], 'commerce_paymos_invoice_history' => []];
+  \Drupal::$database = $db;
+  commerce_paymos_update_10003();
+  commerce_paymos_update_10003();
+  foreach (['commerce_paymos_invoice.updated', 'commerce_paymos_invoice.checked', 'commerce_paymos_event.committed',
+    'commerce_paymos_invoice_history.updated', 'commerce_paymos_invoice_history.checked'] as $col) {
+    refundExpect(($db->changedFields[$col]['spec']['size'] ?? '') === 'big', 'update_10003 widens ' . $col);
+  }
 };
 
 $failed = 0;

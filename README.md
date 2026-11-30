@@ -21,9 +21,9 @@ Use Composer to install the stable release and resolve `paymos/php-sdk:^1.12.0`:
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-You can also install the separate manual ZIP package. Extract its `commerce_paymos` directory into your site's contributed modules directory. The manual package bundles `paymos/php-sdk` `1.11.0` inside `vendor/` (`SdkBootstrap` loads it when `Paymos\Client` is not already autoloaded), so keep the bundled files together. Enable the Paymos module in Drupal after installing it.
+You can also install the separate manual ZIP package. Extract its `commerce_paymos` directory into your site's contributed modules directory. The manual package bundles `paymos/php-sdk` `1.12.0+` inside `vendor/` (`SdkBootstrap` loads it when `Paymos\Client` is not already autoloaded), so keep the bundled files together. Enable the Paymos module in Drupal after installing it.
 
-If a site uses the manual ZIP alongside an older `paymos/php-sdk` already loaded globally by another Composer package, `CheckoutService` checks `method_exists(InvoicePresentation::class, 'normalizeProducts')` and safely falls back to an `amount-only` invoice payload rather than failing checkout.
+If a site uses the manual ZIP alongside an older `paymos/php-sdk` (< `1.12.0`) already loaded globally by another Composer package, Drupal's status check (`hook_requirements`) reports the incompatible SDK floor so you can upgrade to `paymos/php-sdk:^1.12.0`, while `CheckoutService` checks `method_exists(InvoicePresentation::class, 'normalizeProducts')` and safely falls back to an `amount-only` invoice payload rather than failing checkout.
 
 After updating the module, rebuild Drupal’s cache: `drush --uri=https://your-store.example cache:rebuild`.
 
@@ -75,7 +75,7 @@ Signed webhook notifications at `/paymos/webhook` and Drupal cron reconciliation
 
 ## Remove the module
 
-Disconnecting Paymos on `/admin/commerce/config/payment/paymos` is blocked while refund history records exist for the store. Uninstalling the module is blocked while refund records or unresolved pending Paymos payments exist in the database (completed invoices and webhook event rows do not block disconnect or uninstall). When no pending payments or refund records block removal, uninstalling deletes the encrypted credentials owned by the module and keeps native Drupal Commerce payment records.
+Disconnecting Paymos on `/admin/commerce/config/payment/paymos` is blocked while unresolved live refund operations exist for the store. Uninstalling the module is blocked while unresolved live refund records or pending Paymos payments exist in the database (completed/terminal records, sandbox records, webhook event rows, and stale abandoned checkout drafts do not block disconnect or uninstall). When no pending payments or unresolved live refund records block removal, uninstalling deletes the encrypted credentials owned by the module and keeps native Drupal Commerce payment records.
 
 ## More information
 

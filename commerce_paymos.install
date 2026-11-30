@@ -1,6 +1,76 @@
 <?php
 
 /** @file Native module schema and lifecycle. */
+
+/**
+ * Implements hook_requirements().
+ */
+function commerce_paymos_requirements(string $phase): array {
+  $requirements = [];
+  if (!in_array($phase, ['install', 'runtime'], TRUE)) {
+    return $requirements;
+  }
+
+  $t = static function (string $message, array $args = []): string {
+    if (function_exists('t')) {
+      return (string) t($message, $args);
+    }
+    return strtr($message, $args);
+  };
+  $errorSeverity = enum_exists(\Drupal\Core\Extension\Requirement\RequirementSeverity::class)
+    ? \Drupal\Core\Extension\Requirement\RequirementSeverity::Error
+    : (defined('REQUIREMENT_ERROR') ? REQUIREMENT_ERROR : 2);
+  $okSeverity = enum_exists(\Drupal\Core\Extension\Requirement\RequirementSeverity::class)
+    ? \Drupal\Core\Extension\Requirement\RequirementSeverity::OK
+    : (defined('REQUIREMENT_OK') ? REQUIREMENT_OK : 0);
+
+  $missingExtensions = [];
+  foreach (['curl', 'openssl', 'json'] as $ext) {
+    if (!extension_loaded($ext)) {
+      $missingExtensions[] = $ext;
+    }
+  }
+  if ($missingExtensions !== []) {
+    $requirements['commerce_paymos_php_extensions'] = [
+      'title' => $t('Paymos PHP extensions'),
+      'value' => $t('Missing: @ext', ['@ext' => implode(', ', $missingExtensions)]),
+      'description' => $t('Paymos requires the curl, openssl, and json PHP extensions.'),
+      'severity' => $errorSeverity,
+    ];
+  }
+
+  if (class_exists(\Drupal\commerce_paymos\SdkBootstrap::class)) {
+    \Drupal\commerce_paymos\SdkBootstrap::tryRegister();
+  }
+  if (!class_exists(\Paymos\Client::class)) {
+    $requirements['commerce_paymos_sdk'] = [
+      'title' => $t('Paymos PHP SDK'),
+      'value' => $t('Missing'),
+      'description' => $t('Install paymos/php-sdk (^1.12.0) via Composer or use the complete release ZIP package.'),
+      'severity' => $errorSeverity,
+    ];
+  }
+  elseif (!interface_exists(\Paymos\Plugin\RefundCandidateStoreInterface::class)) {
+    $version = defined(\Paymos\Version::class . '::VERSION') ? \Paymos\Version::VERSION : 'unknown';
+    $requirements['commerce_paymos_sdk'] = [
+      'title' => $t('Paymos PHP SDK'),
+      'value' => $t('Incompatible (@version)', ['@version' => $version]),
+      'description' => $t('Paymos for Drupal Commerce requires paymos/php-sdk 1.12.0 or newer (RefundCandidateStoreInterface is missing).'),
+      'severity' => $errorSeverity,
+    ];
+  }
+  elseif ($phase === 'runtime') {
+    $version = defined(\Paymos\Version::class . '::VERSION') ? \Paymos\Version::VERSION : '1.12.0+';
+    $requirements['commerce_paymos_sdk'] = [
+      'title' => $t('Paymos PHP SDK'),
+      'value' => $version,
+      'severity' => $okSeverity,
+    ];
+  }
+
+  return $requirements;
+}
+
 function commerce_paymos_schema(): array {
   return commerce_paymos_refund_schema() + commerce_paymos_invoice_history_schema() + [
     'commerce_paymos_invoice' => [
@@ -10,8 +80,8 @@ function commerce_paymos_schema(): array {
         'invoice_id' => ['type'=>'varchar','length'=>128,'not null'=>FALSE],
         'data' => ['type'=>'blob','size'=>'big','not null'=>TRUE],
         'credited' => ['type'=>'int','size'=>'tiny','not null'=>TRUE,'default'=>0],
-        'updated' => ['type'=>'int','not null'=>TRUE],
-        'checked' => ['type'=>'int','not null'=>TRUE,'default'=>0],
+        'updated' => ['type'=>'int','size'=>'big','not null'=>TRUE],
+        'checked' => ['type'=>'int','size'=>'big','not null'=>TRUE,'default'=>0],
       ],
       'primary key' => ['order_id'],
       'unique keys' => ['invoice' => ['invoice_id']],
@@ -21,7 +91,7 @@ function commerce_paymos_schema(): array {
       'description' => 'Events committed atomically with native payment effects.',
       'fields' => [
         'event_id' => ['type'=>'varchar','length'=>128,'not null'=>TRUE],
-        'committed' => ['type'=>'int','not null'=>TRUE],
+        'committed' => ['type'=>'int','size'=>'big','not null'=>TRUE],
       ],
       'primary key' => ['event_id'],
     ],
@@ -37,8 +107,8 @@ function commerce_paymos_invoice_history_schema(): array {
       'data' => ['type'=>'blob','size'=>'big','not null'=>TRUE],
       'status' => ['type'=>'varchar','length'=>32,'not null'=>TRUE],
       'late_noted' => ['type'=>'int','size'=>'tiny','not null'=>TRUE,'default'=>0],
-      'updated' => ['type'=>'int','not null'=>TRUE],
-      'checked' => ['type'=>'int','not null'=>TRUE,'default'=>0],
+      'updated' => ['type'=>'int','size'=>'big','not null'=>TRUE],
+      'checked' => ['type'=>'int','size'=>'big','not null'=>TRUE,'default'=>0],
     ],
     'primary key' => ['invoice_id'],
     'indexes' => ['order'=>['order_id'], 'pending'=>['late_noted','checked']],
@@ -50,6 +120,43 @@ function commerce_paymos_update_10002(): void {
   $schema = \Drupal::database()->schema();
   foreach (commerce_paymos_invoice_history_schema() as $table => $definition) {
     if (!$schema->tableExists($table)) { $schema->createTable($table,$definition); }
+  }
+}
+
+/** Widen Unix timestamp columns to 64-bit integers (year 2038 safe). */
+function commerce_paymos_update_10003(): void {
+  $schema = \Drupal::database()->schema();
+  $changes = [
+    'commerce_paymos_invoice' => [
+      'updated' => ['spec' => ['type' => 'int', 'size' => 'big', 'not null' => TRUE], 'index' => NULL],
+      'checked' => ['spec' => ['type' => 'int', 'size' => 'big', 'not null' => TRUE, 'default' => 0], 'index' => ['pending', ['credited', 'checked']]],
+    ],
+    'commerce_paymos_event' => [
+      'committed' => ['spec' => ['type' => 'int', 'size' => 'big', 'not null' => TRUE], 'index' => NULL],
+    ],
+    'commerce_paymos_invoice_history' => [
+      'updated' => ['spec' => ['type' => 'int', 'size' => 'big', 'not null' => TRUE], 'index' => NULL],
+      'checked' => ['spec' => ['type' => 'int', 'size' => 'big', 'not null' => TRUE, 'default' => 0], 'index' => ['pending', ['late_noted', 'checked']]],
+    ],
+  ];
+  foreach ($changes as $table => $fields) {
+    if (!$schema->tableExists($table)) {
+      continue;
+    }
+    foreach ($fields as $field => $meta) {
+      if (method_exists($schema, 'fieldExists') && !$schema->fieldExists($table, $field)) {
+        continue;
+      }
+      $keysNew = [];
+      if ($meta['index'] !== NULL) {
+        [$indexName, $indexCols] = $meta['index'];
+        if (method_exists($schema, 'indexExists') && $schema->indexExists($table, $indexName)) {
+          $schema->dropIndex($table, $indexName);
+        }
+        $keysNew = ['indexes' => [$indexName => $indexCols]];
+      }
+      $schema->changeField($table, $field, $field, $meta['spec'], $keysNew);
+    }
   }
 }
 
