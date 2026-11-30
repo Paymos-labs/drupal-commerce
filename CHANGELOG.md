@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.3.12] - 2026-11-30
+
+- chore: rebuild canonical CMS package
+
 ## [1.3.11] - 2026-11-30
 
 - fix(plugins): fix PHP 8.5 SplObjectStorage deprecation, ruff/mypy python-sdk fallback, and isolated mirror preflight paths
