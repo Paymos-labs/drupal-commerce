@@ -561,6 +561,53 @@ $refundTests['bug26_schema_big_timestamps_and_update_10003'] = static function (
   }
 };
 
+$refundTests['bug1198_external_observation_failure_defers_instead_of_starving_batch'] = static function () {
+  list($adapter,$store,$provider,$entities,$clients,$db,$clock) = refundFixture();
+  $staleChecked = $clock->now - 90000;
+  $makeObs = static function (string $wdr, string $inv): string {
+    return json_encode([
+      'observation' => [
+        'withdrawal_id' => $wdr,
+        'invoice_id' => $inv,
+        'project_id' => 'prj_1',
+        'environment' => 'sandbox',
+        'mode' => 'overpayment',
+        'external_order_id' => 'ext_' . $wdr,
+        'status' => 'created',
+        'is_final' => FALSE,
+        'amount' => '5.00',
+        'currency' => 'USDT',
+        'network' => 'TRC20',
+        'recipient' => 'TFirst',
+        'observed_at' => 1700000000,
+      ],
+    ], JSON_THROW_ON_ERROR);
+  };
+  $db->tables['commerce_paymos_refund_projection'] = [
+    [
+      'operation_id' => 'external-' . sha1('wdr_broken'),
+      'payment_key' => '1',
+      'external' => 1,
+      'checked' => $staleChecked,
+      'data' => $makeObs('wdr_broken', 'inv_missing_broken'),
+    ],
+    [
+      'operation_id' => 'external-' . sha1('wdr_healthy'),
+      'payment_key' => '1',
+      'external' => 1,
+      'checked' => $staleChecked + 10,
+      'data' => $makeObs('wdr_healthy', 'inv_1'),
+    ],
+  ];
+
+  // With limit = 1, the broken row runs first, fails, and MUST be deferred so
+  // the next tick reaches wdr_healthy instead of starving on wdr_broken forever.
+  $adapter->run(1);
+  $dueAfter = $store->externalDue((new DateTimeImmutable())->setTimestamp($clock->now), 1);
+  refundExpect(count($dueAfter) === 1 && ($dueAfter[0]['observation']['withdrawal_id'] ?? '') === 'wdr_healthy',
+    'Failed external refund observation must defer so healthy observations behind it are not starved.');
+};
+
 $failed = 0;
 foreach ($refundTests as $name => $test) {
   try { $test(); echo "PASS $name\n"; }

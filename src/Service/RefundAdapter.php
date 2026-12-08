@@ -220,6 +220,12 @@ final class RefundAdapter implements NativeRefundProjectorInterface {
         if (self::isLocalBindingError($e)) {
           $this->logger?->warning('Paymos external refund observation skipped due to store HTTPS/host binding configuration (@code).', ['@code' => $e->getMessage()]);
         }
+        if (!($e instanceof PaymentBusyException) && is_string($data['withdrawal_id'] ?? NULL) && $data['withdrawal_id'] !== '') {
+          try {
+            $this->store->deferExternal($data['withdrawal_id']);
+          }
+          catch (\Throwable $ignored) { /* Best-effort queue rotation to prevent starvation. */ }
+        }
         /* Retain verified history until its connection recovers. */
       }
     }

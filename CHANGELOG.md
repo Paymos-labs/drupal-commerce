@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.3.14] - 2026-12-08
+
+- fix(wave4b2): CMS pre-POST create durability, Drupal external refund backoff & uninstall invoice-history guards (BUG-1198)
+
 ## [1.3.13] - 2026-12-08
 
 - chore: bundle Paymos PHP SDK v1.13.3

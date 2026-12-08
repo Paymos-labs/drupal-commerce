@@ -228,6 +228,18 @@ final class RefundIntentStore implements RefundIntentStoreInterface, RefundCandi
       ->range(0,min(100,max(1,$limit)))->execute()->fetchCol();
     return array_map(static function ($row) { return json_decode($row,TRUE,512,JSON_THROW_ON_ERROR); },$rows);
   }
+  public function deferExternal(string $withdrawalId, int $delaySeconds = 300): void {
+    if (!$this->tableExists('commerce_paymos_refund_projection') || $withdrawalId === '') { return; }
+    // externalDue selects rows with checked <= now - 86400; placing checked at
+    // (now - 86400 + delaySeconds) yields immediately to healthy rows and retries
+    // after delaySeconds instead of starving the batch or sleeping a full 24h.
+    $retryChecked = $this->time->getCurrentTime() - 86400 + max(60, $delaySeconds);
+    $this->db->update('commerce_paymos_refund_projection')
+      ->fields(['checked' => $retryChecked])
+      ->condition('operation_id', 'external-' . sha1($withdrawalId))
+      ->condition('external', 1)
+      ->execute();
+  }
   public function externalRecent(int $limit = 20): array {
     if (!$this->tableExists('commerce_paymos_refund_projection')) { return []; }
     $rows = $this->db->select('commerce_paymos_refund_projection','p')->fields('p',['data'])
