@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.3.13] - 2026-12-08
+
+- chore: bundle Paymos PHP SDK v1.13.3
+- chore: rebuild canonical CMS package
+
 ## [1.3.12] - 2026-11-30
 
 - chore: rebuild canonical CMS package
