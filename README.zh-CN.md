@@ -41,9 +41,9 @@ composer require 'drupal/commerce_paymos:^1.0'
 
 当 `Paymos\Plugin\InvoicePresentation::normalizeProducts` 可用时，`CheckoutService` 会过滤掉运费、折扣、税费、附加费和备注行，并按全有或全无（all-or-nothing）规则将 `1..50` 条订单商品行（`title`、正整数 `quantity`、十进制字符串 `unit_amount` 以及可选纯文本 `description`）规范化为 `products[]`：如果任一商品行无效或购物车商品超过 `50` 项，Drupal 会回退为携带原生订单总额（`amount`）的 `amount-only` 账单，而不会发送被截断的购物车。单条商品中空白的描述字段会被省略，不会导致整条商品被丢弃。规范化后的 `products[]` 快照会持久化存储在 `InvoiceStore` 的支付意图中，以便创建中断重试时复用已冻结的原始值，而不读取后续发生变动的订单。对于历史快照，重试时仅会从外发副本中移除已废弃的 `image_url` 键，其余字段原样保留，且不改写已存储快照。
 
-在 Paymos 官方 12 款 CMS 插件目录（`plugins/cms-store-catalog.json`）中：
+在全部 **15** 款 Paymos 官方 CMS 插件（`plugins/cms-store-catalog.json` 中的 **14** 款商店目录插件加 **Odoo**）中：
 
-- 全部 **11** 款商品交易类 CMS 插件均传输 `products[]`：包括基于 `Paymos\Plugin\InvoicePresentation::normalizeProducts` 构建的 **10** 款 PHP 插件（`WooCommerce`、`Easy Digital Downloads`、基于 `paymos/php-sdk:^1.12.0` 的 `Drupal Commerce`、`OpenCart`、`PrestaShop`、`WHMCS`、`CS-Cart`、`Magento 2`、`Shopware 6` 以及基于 `^1.11.0` 的 `HikaShop` `1.1.0`），外加 **Odoo**（`20.0.1.1.0`，通过内置 Paymos Python SDK `1.x`（`>= 1.6.0`）的 `client.request("POST", "/v1/invoices", payload)` 发送 `products`）。
+- 全部 **14** 款电商与计费类 CMS 插件均传输 `products[]`：包括基于 `Paymos\Plugin\InvoicePresentation::normalizeProducts` 构建的 **13** 款 PHP 插件（`WooCommerce`、`Easy Digital Downloads`、基于 `paymos/php-sdk:^1.12.0` 的 `Drupal Commerce`、`OpenCart`、`PrestaShop`、`WHMCS`、`CS-Cart`、`Magento 2`、`Shopware 6`、基于 `^1.11.0` 的 `HikaShop` `1.1.0`、`Blesta`、`FOSSBilling` 与 `Paymenter`），外加 **Odoo**（`20.0.1.1.0`，通过内置 Paymos Python SDK `1.x`（`>= 1.6.0`）的 `client.request("POST", "/v1/invoices", payload)` 发送 `products`）。
 - 仅捐赠网关 **`givewp-paymos`** 保持 `amount-only`，因为捐赠场景不存在商品购物车。
 
 ## 保持支付定时检查运行
