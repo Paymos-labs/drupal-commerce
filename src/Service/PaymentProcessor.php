@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Drupal\commerce_paymos\Service;
 
 use Paymos\Exception\{DuplicateEventException, EventInProgressException, SignatureMismatchException, TimestampSkewException};
-use Paymos\Plugin\{AmountGuard, InvoiceReverseVerifier, StatusMapper};
+use Paymos\Plugin\{AmountGuard, EnvironmentGuard, InvoiceReverseVerifier, StatusMapper};
 use Paymos\Webhook\{MultiEnvironmentWebhookVerifier, WebhookEvent};
 
 /** No native payment mutation outside the order transaction and SDK guards. */
@@ -70,14 +70,36 @@ final class PaymentProcessor {
       ->reconcile([$record['invoice_id']]);
     if (!$results || $results[0]->invoiceId() !== $record['invoice_id']) { return FALSE; }
     $invoice = $results[0]->invoice();
+    if (!array_key_exists('is_test', $invoice)
+      || !EnvironmentGuard::matchesIsTest($invoice['is_test'], $record['environment'] ?? NULL)) {
+      return FALSE;
+    }
     $status = $results[0]->status();
     if ($status === '' || $status === 'awaiting_client') { return FALSE; }
     $type = 'invoice.' . $status;
     if (!empty($invoice['paid_late_at']) && empty($record['late_noted'])) { $type = 'invoice.paid_late'; }
     $event = new WebhookEvent(['event_id'=>'reconcile_' . hash('sha256',$record['invoice_id'] . ':' . $type),
       'event_type'=>$type, 'version'=>1, 'data'=>$invoice]);
-    // apply() performs the same order lock, reverse verification and amount checks.
+    // apply() performs the same order lock, active-environment guard, reverse verification and amount checks.
     return $this->apply($record, $record['environment'], $event, TRUE) === 200;
+  }
+
+  private function resolveActiveEnvironment(array $record, ?array $order = NULL): string {
+    $orderSnapshot = $order ?? $this->store->snapshot((string) $record['order_id']);
+    if (array_key_exists('active_environment', $orderSnapshot)) {
+      return EnvironmentGuard::normalize($orderSnapshot['active_environment']);
+    }
+    $gatewayId = (string) ($record['gateway_id'] ?? ($orderSnapshot['gateway_id'] ?? ''));
+    if ($gatewayId !== '' && method_exists($this->store, 'activeEnvironment')) {
+      return EnvironmentGuard::normalize($this->store->activeEnvironment($gatewayId));
+    }
+    return '';
+  }
+
+  private function hasStrictMatchingIsTest(WebhookEvent $event, string $environment): bool {
+    $payload = $event->toArray();
+    $data = isset($payload['data']) && is_array($payload['data']) ? $payload['data'] : [];
+    return array_key_exists('is_test', $data) && EnvironmentGuard::matchesIsTest($data['is_test'], $environment);
   }
 
   private function expectedBinding(array $record, string $environment): array {
@@ -93,12 +115,13 @@ final class PaymentProcessor {
 
   private function apply(array $known, string $environment, WebhookEvent $event, bool $reconcile = FALSE): int {
     return $this->store->synchronized($known['order_id'], function () use ($known, $environment, $event, $reconcile): int {
+      if (!$this->hasStrictMatchingIsTest($event, $environment)) { return 409; }
       $current = $this->store->load($known['order_id']);
       $historicalRecord = $this->store->byInvoice($event->invoiceId());
       if ($current !== NULL && ($current['invoice_id'] ?? '') !== $event->invoiceId()
         && (isset($current['history'][$event->invoiceId()])
           || ($historicalRecord !== NULL && ($historicalRecord['invoice_id'] ?? '') === $event->invoiceId()))) {
-        return $this->applyPrevious($known['order_id'], $current, $historicalRecord, $environment, $event);
+        return $this->applyPrevious($known['order_id'], $current, $historicalRecord, $environment, $event, $reconcile);
       }
       $record = $current;
       if ($record === NULL || ($record['invoice_id'] ?? '') !== $event->invoiceId()
@@ -110,6 +133,12 @@ final class PaymentProcessor {
       // Old versions committed synthetic paid events even when no native payment existed.
       if ($committed && !($reconcile && !empty($record['review']) && empty($record['credited'])
         && $action === StatusMapper::ACTION_PAYMENT_COMPLETE)) { return 200; }
+
+      $preOrder = $this->store->snapshot($record['order_id']);
+      $preActiveEnv = $this->resolveActiveEnvironment($record, $preOrder);
+      if (!EnvironmentGuard::isSettlementAllowed($record['environment'] ?? NULL, $preActiveEnv)) {
+        return $this->handleEnvironmentMismatch($known['order_id'], $environment, $event, $action, $reconcile);
+      }
 
       $requiresVerifyAction = in_array($action, [
         StatusMapper::ACTION_PAYMENT_COMPLETE,
@@ -158,6 +187,10 @@ final class PaymentProcessor {
           }
         }
         $order = $this->store->snapshot($record['order_id']);
+        $activeEnv = $this->resolveActiveEnvironment($record, $order);
+        if (!EnvironmentGuard::isSettlementAllowed($record['environment'] ?? NULL, $activeEnv)) {
+          return $this->recordEnvironmentMismatchInTx($record, $order, $event, $action, $committed, $reconcile);
+        }
         if ($action === StatusMapper::ACTION_PAYMENT_COMPLETE) {
           $safe = !$order['paid'] && !$order['cancelled'] && $order['gateway_id'] === $record['gateway_id']
             && AmountGuard::isSafeToComplete($record['amount'], $record['currency'], $order['amount'],
@@ -186,6 +219,41 @@ final class PaymentProcessor {
     });
   }
 
+  private function handleEnvironmentMismatch(string $orderId, string $environment, WebhookEvent $event, string $action, bool $reconcile): int {
+    return $this->store->transaction($orderId, function () use ($orderId, $environment, $event, $action, $reconcile): int {
+      $record = $this->store->load($orderId);
+      if ($record === NULL || ($record['invoice_id'] ?? '') !== $event->invoiceId()
+        || $record['environment'] !== $environment || $record['project_id'] !== $event->projectId()
+        || $record['external_order_id'] !== $event->externalOrderId()) { return 409; }
+      $committed = $this->store->isCommitted($event->id());
+      if ($committed && !$reconcile) { return 200; }
+      $order = $this->store->snapshot($record['order_id']);
+      return $this->recordEnvironmentMismatchInTx($record, $order, $event, $action, $committed, $reconcile);
+    });
+  }
+
+  private function recordEnvironmentMismatchInTx(array $record, array $order, WebhookEvent $event, string $action, bool $committed, bool $reconcile): int {
+    if (!empty($record['credited'])) {
+      if (!$reconcile && !$committed) { $this->store->commitEvent($event->id()); }
+      return $reconcile ? 409 : 200;
+    }
+    if ($action === StatusMapper::ACTION_PAYMENT_COMPLETE && empty($order['paid'])) {
+      if (empty($record['env_mismatch_noted'])) {
+        $this->store->note($record['order_id'], 'paymos_environment_mismatch');
+        $record['env_mismatch_noted'] = TRUE;
+      }
+      $record['review'] = TRUE;
+      $record['review_reason'] = 'environment_mismatch';
+      $this->store->save($record);
+    }
+    if (!$reconcile && !$committed) {
+      $this->store->commitEvent($event->id());
+    }
+    // Webhooks exit cleanly non-5xx (200 + dedup commit) without completing the
+    // order; reconciler returns non-200 internally so reconcile() reports FALSE.
+    return $reconcile ? 409 : 200;
+  }
+
   /**
    * A verified event for an invoice this order replaced (48-01 + history table).
    * The current binding and native payment are never touched: a late payment
@@ -193,7 +261,7 @@ final class PaymentProcessor {
    * without effect, and a completion is refused (a closed invoice cannot be paid).
    * Runs inside apply()'s order lock; HTTP verification runs before the SQL transaction.
    */
-  private function applyPrevious(string $orderId, array $current, ?array $historicalRecord, string $environment, WebhookEvent $event): int {
+  private function applyPrevious(string $orderId, array $current, ?array $historicalRecord, string $environment, WebhookEvent $event, bool $reconcile = FALSE): int {
     $hasTableRow = $historicalRecord !== NULL && ($historicalRecord['invoice_id'] ?? '') === $event->invoiceId();
     $previous = $hasTableRow ? $historicalRecord : $current['history'][$event->invoiceId()];
     if ($previous['environment'] !== $environment || $previous['project_id'] !== $event->projectId()
@@ -201,6 +269,17 @@ final class PaymentProcessor {
     $action = StatusMapper::invoiceAction($event->type(), $event->status());
     if ($action === StatusMapper::ACTION_PAYMENT_COMPLETE) { return 409; }
     if ($this->store->isCommitted($event->id())) { return 200; }
+    $orderSnapshot = $this->store->snapshot($orderId);
+    $activeEnv = $this->resolveActiveEnvironment($current, $orderSnapshot);
+    if (!EnvironmentGuard::isSettlementAllowed($previous['environment'] ?? NULL, $activeEnv)) {
+      if (!$reconcile) {
+        return $this->store->transaction($orderId, function () use ($event): int {
+          if (!$this->store->isCommitted($event->id())) { $this->store->commitEvent($event->id()); }
+          return 200;
+        });
+      }
+      return 409;
+    }
     $alreadyNoted = !empty($previous['late_noted']) || !empty($current['history'][$event->invoiceId()]['late_noted']);
     $verifiedExpected = NULL;
     if ($action === StatusMapper::ACTION_NOTE_PAID_LATE && !$alreadyNoted) {

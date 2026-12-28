@@ -15,6 +15,7 @@ use Drupal\commerce_payment\Plugin\Commerce\PaymentGateway\SupportsRefundsInterf
 use Drupal\commerce_paymos\PluginForm\{OffsiteForm, RefundForm};
 use Drupal\commerce_paymos\Service\{ConnectionStore, PaymentProcessor, PaymentStoreInterface, ReturnBridge};
 use Drupal\commerce_price\Price;
+use Paymos\Plugin\EnvironmentGuard;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\HttpFoundation\{Request, Response};
 
@@ -107,15 +108,66 @@ final class Paymos extends OffsitePaymentGatewayBase implements SupportsRefundsI
     }
     return FALSE;
   }
+  private function hasEnvironmentMismatchOnOrder(OrderInterface $order, ?array $record, string $activeEnvironment): bool {
+    if ($activeEnvironment === '') {
+      return TRUE;
+    }
+    if (is_array($record) && !EnvironmentGuard::isSettlementAllowed($record['environment'] ?? NULL, $activeEnvironment)) {
+      return TRUE;
+    }
+    if (!isset($this->entityTypeManager) || $this->entityTypeManager === NULL) {
+      return FALSE;
+    }
+    try {
+      $storage = $this->entityTypeManager->getStorage('commerce_payment');
+      if (!is_object($storage) || !method_exists($storage, 'loadByProperties')) {
+        return FALSE;
+      }
+      $gatewayId = (string) $order->get('payment_gateway')->target_id;
+      $payments = $storage->loadByProperties([
+        'order_id' => $order->id(),
+        'payment_gateway' => $gatewayId,
+      ]);
+      if (!is_array($payments) || $payments === []) {
+        return FALSE;
+      }
+      $expectedMode = $activeEnvironment === EnvironmentGuard::LIVE ? 'live' : 'test';
+      $hasCompleted = FALSE;
+      $hasMatchingCompleted = FALSE;
+      foreach ($payments as $payment) {
+        if (!is_object($payment) || !method_exists($payment, 'getState') || !method_exists($payment, 'getPaymentGatewayMode')) {
+          continue;
+        }
+        $state = $payment->getState();
+        if (!is_object($state) || !method_exists($state, 'getId') || (string) $state->getId() !== 'completed') {
+          continue;
+        }
+        $hasCompleted = TRUE;
+        $mode = strtolower(trim((string) $payment->getPaymentGatewayMode()));
+        if ($mode === $expectedMode || ($activeEnvironment === EnvironmentGuard::SANDBOX && $mode === 'sandbox')) {
+          $hasMatchingCompleted = TRUE;
+        }
+      }
+      return $hasCompleted && !$hasMatchingCompleted;
+    }
+    catch (\Throwable $e) {
+      return FALSE;
+    }
+  }
   public function onReturn(OrderInterface $order, Request $request) {
     // Query parameters and the browser redirect carry no payment evidence.
+    // Enforce gateway environment compatibility BEFORE short-circuiting on paid.
+    $activeEnvironment = EnvironmentGuard::normalize($this->getEnvironment());
+    $record = $this->invoices?->load((string) $order->id());
+    if ($this->hasEnvironmentMismatchOnOrder($order, is_array($record) ? $record : NULL, $activeEnvironment)) {
+      throw new PaymentGatewayException((string) $this->t('Payment verification is pending. Wait a moment, then check again.'));
+    }
     if ($this->isOrderPaidFresh($order)) {
       $this->returnBridge?->clear();
       return;
     }
-    $record = $this->invoices?->load((string) $order->id());
     if (is_array($record) && !empty($record['invoice_id'])
-      && ($record['environment'] ?? '') === $this->getEnvironment()
+      && EnvironmentGuard::isSettlementAllowed($record['environment'] ?? NULL, $activeEnvironment)
       && ($record['gateway_id'] ?? '') === (string) $order->get('payment_gateway')->target_id) {
       try {
         $this->processor?->reconcile($record);
@@ -124,7 +176,9 @@ final class Paymos extends OffsitePaymentGatewayBase implements SupportsRefundsI
         // Bounded non-fatal check: fall through to fresh paid check.
       }
     }
-    if ($this->isOrderPaidFresh($order)) {
+    $refreshedRecord = $this->invoices?->load((string) $order->id());
+    if (!$this->hasEnvironmentMismatchOnOrder($order, is_array($refreshedRecord) ? $refreshedRecord : NULL, $activeEnvironment)
+      && $this->isOrderPaidFresh($order)) {
       $this->returnBridge?->clear();
       return;
     }

@@ -27,7 +27,7 @@ final class MemoryStore implements PaymentStoreInterface {
   public bool $failEvent = FALSE;
   public ?Closure $beforeSecondDurable = NULL;
   private int $durableCalls = 0;
-  public array $order = ['order_id'=>'1','uuid'=>'order-one','gateway_id'=>'paymos','amount'=>'100.00','currency'=>'USD','paid'=>FALSE,'cancelled'=>FALSE];
+  public array $order = ['order_id'=>'1','uuid'=>'order-one','gateway_id'=>'paymos','active_environment'=>'sandbox','amount'=>'100.00','currency'=>'USD','paid'=>FALSE,'cancelled'=>FALSE];
   public function synchronized(string $orderId, callable $action): mixed { return $action(); }
   public function transaction(string $orderId, callable $action, bool $durable=FALSE): mixed {
     if ($durable && ++$this->durableCalls === 2 && $this->beforeSecondDurable) {
@@ -383,7 +383,7 @@ $tests['old_preloaded_sdk_zip_falls_back_to_amount_only']=static function()use($
     public array $records=[];
     public function synchronized(string $id, callable $a){return $a();}
     public function transaction(string $id, callable $a, bool $d=FALSE){return $a();}
-    public function snapshot(string $id):array{return ["order_id"=>"1","uuid"=>"u","gateway_id"=>"paymos","amount"=>"24.50","currency"=>"USD","paid"=>FALSE,"cancelled"=>FALSE,"items"=>[["title"=>"Studio Pro","quantity"=>1,"unit_amount"=>"24.50"]]];}
+    public function snapshot(string $id):array{return ["order_id"=>"1","uuid"=>"u","gateway_id"=>"paymos","active_environment"=>"sandbox","amount"=>"24.50","currency"=>"USD","paid"=>FALSE,"cancelled"=>FALSE,"items"=>[["title"=>"Studio Pro","quantity"=>1,"unit_amount"=>"24.50"]]];}
     public function load(string $id):?array{return $this->records[$id]??NULL;}
     public function byInvoice(string $i):?array{return NULL;}
     public function byPreviousInvoice(string $i):?array{return NULL;}
@@ -496,6 +496,15 @@ STUBS
   $entities=new class($order) implements \Drupal\Core\Entity\EntityTypeManagerInterface {
    public function __construct(private $order){}
    public function getStorage($id){
+    if($id==="commerce_payment_gateway"){
+     return new class {
+      public function loadUnchanged($id){return new class {
+       public function status():bool{return TRUE;}
+       public function getPlugin(){return new class { public function getEnvironment():string{return "sandbox";} };}
+      };}
+      public function load($id){return $this->loadUnchanged($id);}
+     };
+    }
     return new class($this->order) {
      public function __construct(private $order){}
      public function resetCache($ids){}
@@ -655,6 +664,52 @@ STUBS
  $err=stream_get_contents($pipes[2]);fclose($pipes[2]);
  $status=proc_close($proc);
  expect($status===0,"InvoiceStore snapshot test failed ($status): $out $err");
+};
+$tests['sandbox_invoice_blocked_when_gateway_switched_to_live']=static function():void {
+ $s=seeded();$s->order['active_environment']='live';
+ $t=new MockTransport([]);
+ $p=new PaymentProcessor($s,new TestClients($t),new TestEvents($s));
+ $b=eventBody(fixture());
+ expect($p->handle($b,signature($b),1700000000)===200,'sandbox-in-live exits cleanly non-5xx');
+ expect($s->payments===[],'sandbox invoice must never settle when active gateway is live');
+ expect(($s->records['1']['review']??FALSE)===TRUE && ($s->records['1']['review_reason']??'')==='environment_mismatch','records environment_mismatch review');
+ expect($s->notes===['paymos_environment_mismatch'],'records idempotent environment_mismatch note');
+ expect($s->isCommitted('evt_fixture'),'dedup committed to prevent retry storm');
+};
+$tests['live_invoice_held_when_gateway_switched_to_sandbox']=static function():void {
+ $s=seeded();
+ $s->records['1']['environment']='live';
+ $s->order['active_environment']='sandbox';
+ $inv=fixture();$inv['is_test']=FALSE;
+ $t=new MockTransport([]);
+ $p=new PaymentProcessor($s,new TestClients($t),new TestEvents($s));
+ $b=eventBody($inv,'invoice.paid','evt_live_in_sbx');
+ $sig='t=1700000000,v1='.hash_hmac('sha256','1700000000.'.$b,'whsec_live');
+ expect($p->handle($b,$sig,1700000000)===200,'live-in-sandbox exits cleanly non-5xx');
+ expect($s->payments===[],'live invoice must not auto-complete while gateway is sandbox');
+ expect(($s->records['1']['review']??FALSE)===TRUE && ($s->records['1']['review_reason']??'')==='environment_mismatch','live-in-sandbox flagged for review');
+ expect($s->notes===['paymos_environment_mismatch'],'records environment_mismatch note');
+};
+$tests['reconcile_blocks_cross_environment_settlement']=static function():void {
+ $s=seeded();$s->order['active_environment']='live';
+ $t=new MockTransport([response(fixture()),response(fixture())]);
+ $p=new PaymentProcessor($s,new TestClients($t),new TestEvents($s));
+ expect($p->reconcile($s->records['1'])===FALSE,'reconcile returns FALSE on sandbox-in-live');
+ expect($s->payments===[],'reconcile never completes sandbox invoice in live mode');
+ expect($s->notes===['paymos_environment_mismatch'],'reconcile records environment_mismatch note once');
+ expect($p->reconcile($s->records['1'])===FALSE && count($s->notes)===1,'repeat reconcile stays idempotent');
+};
+$tests['strict_boolean_is_test_rejected_fail_closed']=static function():void {
+ foreach(['null'=>NULL,'string'=>'true','int'=>1] as $label=>$bad){
+  $s=seeded();$inv=fixture();$inv['is_test']=$bad;
+  $t=new MockTransport([]);$p=new PaymentProcessor($s,new TestClients($t),new TestEvents($s));
+  $b=eventBody($inv,'invoice.paid','evt_bad_'.$label);
+  expect($p->handle($b,signature($b),1700000000)===409 && $s->payments===[],"non-boolean is_test ($label) rejected fail-closed");
+ }
+ $sMissing=seeded();$invMissing=fixture();unset($invMissing['is_test']);
+ $tMissing=new MockTransport([]);$pMissing=new PaymentProcessor($sMissing,new TestClients($tMissing),new TestEvents($sMissing));
+ $bMissing=eventBody($invMissing,'invoice.paid','evt_missing_is_test');
+ expect($pMissing->handle($bMissing,signature($bMissing),1700000000)===409 && $sMissing->payments===[],'missing is_test rejected fail-closed');
 };
 $failed=0;foreach($tests as $name=>$test){try{$test();echo "PASS $name\n";}catch(Throwable $e){$failed++;echo "FAIL $name: ".get_class($e).' '.$e->getMessage()."\n";}}
 echo count($tests)." isolated service tests; native platform NOT claimed\n";

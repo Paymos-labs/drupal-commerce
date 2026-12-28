@@ -5,6 +5,10 @@ namespace Drupal\commerce_paymos\Service;
 interface PaymentStoreInterface {
   public function synchronized(string $orderId, callable $action);
   public function transaction(string $orderId, callable $action, bool $durable = FALSE);
+  /**
+   * Read-only order snapshot including `active_environment` ('sandbox'|'live'|'')
+   * resolved from the order's configured PaymentGateway entity.
+   */
   public function snapshot(string $orderId): array;
   public function load(string $orderId): ?array;
   public function byInvoice(string $invoiceId): ?array;

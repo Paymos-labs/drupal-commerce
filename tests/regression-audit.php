@@ -183,7 +183,9 @@ namespace Drupal\commerce_payment\Plugin\Commerce\PaymentGateway {
   class OffsitePaymentGatewayBase {
     use \Drupal\Core\StringTranslation\StringTranslationTrait;
     protected $entityTypeManager;
-    public function getMode() { return 'test'; }
+    protected string $mode = 'test';
+    public function getMode() { return $this->mode; }
+    public function setMode(string $mode): void { $this->mode = $mode; }
   }
 }
 
@@ -623,6 +625,17 @@ namespace {
     $entities = new class($order, $orderLoads, $locked, $released) implements \Drupal\Core\Entity\EntityTypeManagerInterface {
       public function __construct(public AuditOrder $order, public array &$loads, public array &$locked, public array &$released) {}
       public function getStorage($id) {
+        if ($id === 'commerce_payment_gateway') {
+          return new class {
+            public function loadUnchanged($id) {
+              return new class {
+                public function status(): bool { return TRUE; }
+                public function getPlugin() { return new Paymos(); }
+              };
+            }
+            public function load($id) { return $this->loadUnchanged($id); }
+          };
+        }
         if ($id === 'commerce_payment') {
           return new class {
             public array $created = [];
@@ -774,7 +787,7 @@ namespace {
       public function __construct(private AuditOrder $order) {}
       public function synchronized(string $id, callable $a) { return $a(); }
       public function transaction(string $id, callable $a, bool $d = FALSE) { return $a(); }
-      public function snapshot(string $id): array { return ['order_id' => '1', 'uuid' => 'uuid-1', 'gateway_id' => 'paymos', 'amount' => '100.00', 'currency' => 'USD', 'paid' => $this->order->paid, 'cancelled' => FALSE]; }
+      public function snapshot(string $id): array { return ['order_id' => '1', 'uuid' => 'uuid-1', 'gateway_id' => 'paymos', 'active_environment' => 'sandbox', 'amount' => '100.00', 'currency' => 'USD', 'paid' => $this->order->paid, 'cancelled' => FALSE]; }
       public function load(string $id): ?array { return $this->records[$id] ?? NULL; }
       public function byInvoice(string $i): ?array { return $this->records['1']; }
       public function byPreviousInvoice(string $i): ?array { return NULL; }
@@ -886,7 +899,7 @@ namespace {
         $this->inTx = TRUE;
         try { return $a(); } finally { $this->inTx = FALSE; }
       }
-      public function snapshot(string $id): array { return ['order_id' => '1', 'uuid' => 'u1', 'gateway_id' => 'paymos', 'amount' => '100.00', 'currency' => 'USD', 'paid' => FALSE, 'cancelled' => FALSE]; }
+      public function snapshot(string $id): array { return ['order_id' => '1', 'uuid' => 'u1', 'gateway_id' => 'paymos', 'active_environment' => 'sandbox', 'amount' => '100.00', 'currency' => 'USD', 'paid' => FALSE, 'cancelled' => FALSE]; }
       public function load(string $id): ?array { return $this->records[$id] ?? NULL; }
       public function byInvoice(string $i): ?array { return $i === 'inv_1' ? $this->records['1'] : NULL; }
       public function byPreviousInvoice(string $i): ?array { return NULL; }
@@ -1262,6 +1275,245 @@ namespace {
       audit_expect(str_contains($content, '1.12.0+'), "$readme must document bundled paymos/php-sdk 1.12.0+");
       audit_expect(!preg_match('/vendor\/.*1\.11\.0|1\.11\.0.*vendor\//', $content), "$readme still claims manual ZIP bundles 1.11.0");
     }
+  };
+
+  // Cross-environment isolation: InvoiceStore::snapshot() active_environment + PaymentProcessor::apply()/reconcile().
+  $tests['env_isolation_invoice_store_and_payment_processor_webhook_and_reconcile'] = static function (): void {
+    // 1. InvoiceStore::snapshot() resolves live / sandbox / disabled from commerce_payment_gateway entity.
+    $clock = new AuditClock(1700000000);
+    $db = new AuditDb();
+    $db->tables = ['commerce_order' => [['order_id' => '1']], 'commerce_paymos_invoice' => [], 'commerce_paymos_event' => []];
+    $order = new AuditOrder('1');
+    $gwPlugin = new Paymos();
+    $gwEnabled = TRUE;
+    $entities = new class($order, $gwPlugin, $gwEnabled) implements \Drupal\Core\Entity\EntityTypeManagerInterface {
+      public function __construct(public AuditOrder $order, public Paymos $plugin, public bool &$enabled) {}
+      public function getStorage($id) {
+        if ($id === 'commerce_payment_gateway') {
+          $plugin = $this->plugin;
+          $enabled = &$this->enabled;
+          return new class($plugin, $enabled) {
+            public function __construct(private Paymos $p, private bool &$enabled) {}
+            public function loadUnchanged($id) {
+              $p = $this->p;
+              $en = $this->enabled;
+              return new class($p, $en) {
+                public function __construct(private Paymos $p, private bool $en) {}
+                public function status(): bool { return $this->en; }
+                public function getPlugin(): Paymos { return $this->p; }
+              };
+            }
+            public function load($id) { return $this->loadUnchanged($id); }
+          };
+        }
+        return new class($this->order) {
+          public function __construct(private AuditOrder $o) {}
+          public function loadUnchanged($id) { return $this->o; }
+          public function load($id) { return $this->o; }
+        };
+      }
+    };
+    $updater = new class implements \Drupal\commerce_payment\PaymentOrderUpdaterInterface {
+      public function updateOrder($order, $save_order = FALSE) {}
+    };
+    $kv = new class implements \Drupal\Core\KeyValueStore\KeyValueFactoryInterface {
+      public function get($c) {
+        return new class implements \Drupal\Core\KeyValueStore\KeyValueStoreInterface {
+          public function get($k, $d = NULL) { return $d; }
+          public function setIfNotExists($k, $v) { return TRUE; }
+        };
+      }
+    };
+    $invoiceStore = new InvoiceStore($db, $entities, new AuditLock(), $clock, $updater, $kv);
+
+    $gwPlugin->setMode('test');
+    audit_expect($invoiceStore->snapshot('1')['active_environment'] === 'sandbox', 'InvoiceStore reports sandbox when gateway is test');
+    $gwPlugin->setMode('live');
+    audit_expect($invoiceStore->snapshot('1')['active_environment'] === 'live', 'InvoiceStore reports live when gateway is live');
+    $gwEnabled = FALSE;
+    audit_expect($invoiceStore->snapshot('1')['active_environment'] === '', 'InvoiceStore fails closed when gateway is disabled');
+
+    // 2. PaymentProcessor blocks sandbox-in-live and holds live-in-sandbox in both webhook and reconcile paths.
+    $makeStore = static function (string $recordEnv, string $activeEnv): PaymentStoreInterface {
+      return new class($recordEnv, $activeEnv) implements PaymentStoreInterface {
+        public array $records;
+        public array $events = [];
+        public array $payments = [];
+        public array $notes = [];
+        public string $activeEnv;
+        public function __construct(string $recordEnv, string $activeEnv) {
+          $this->activeEnv = $activeEnv;
+          $this->records = ['1' => [
+            'order_id' => '1', 'gateway_id' => 'paymos', 'environment' => $recordEnv,
+            'project_id' => $recordEnv === 'live' ? 'prj_live' : 'prj_sbx',
+            'external_order_id' => 'ext_env_1', 'amount' => '100.00', 'currency' => 'USD',
+            'invoice_id' => 'inv_env_1', 'payment_url' => 'https://checkout.paymos.io/inv_env_1',
+            'status' => 'awaiting_payment', 'credited' => FALSE, 'late_noted' => FALSE,
+          ]];
+        }
+        public function synchronized(string $id, callable $a) { return $a(); }
+        public function transaction(string $id, callable $a, bool $d = FALSE) { return $a(); }
+        public function snapshot(string $id): array {
+          return ['order_id' => '1', 'uuid' => 'u1', 'gateway_id' => 'paymos', 'active_environment' => $this->activeEnv,
+            'amount' => '100.00', 'currency' => 'USD', 'paid' => FALSE, 'cancelled' => FALSE];
+        }
+        public function load(string $id): ?array { return $this->records[$id] ?? NULL; }
+        public function byInvoice(string $i): ?array { return $i === 'inv_env_1' ? $this->records['1'] : NULL; }
+        public function byPreviousInvoice(string $i): ?array { return NULL; }
+        public function save(array $r): void { $this->records[$r['order_id']] = $r; }
+        public function saveHistory(array $r): void {}
+        public function isCommitted(string $e): bool { return isset($this->events[$e]); }
+        public function commitEvent(string $e): void { $this->events[$e] = TRUE; }
+        public function complete(array $r, array $i): void { $this->payments[] = $r['invoice_id']; }
+        public function note(string $o, string $c): void { $this->notes[] = $c; }
+        public function pending(int $s, int $l): array { return []; }
+        public function markChecked(string $o, string $i = ''): void {}
+      };
+    };
+
+    $now = 1700000000;
+    foreach ([
+      ['sandbox_in_live', 'sandbox', 'live', TRUE, 'whsec_sbx', 'prj_sbx'],
+      ['live_in_sandbox', 'live', 'sandbox', FALSE, 'whsec_live', 'prj_live'],
+      ['disconnected_gateway', 'sandbox', '', TRUE, 'whsec_sbx', 'prj_sbx'],
+    ] as [$label, $recEnv, $actEnv, $isTest, $secret, $projectId]) {
+      $st = $makeStore($recEnv, $actEnv);
+      $inv = ['invoice_id' => 'inv_env_1', 'project_id' => $projectId, 'is_test' => $isTest, 'status' => 'paid',
+        'order' => ['external_id' => 'ext_env_1', 'amount' => '100.00', 'currency' => 'USD']];
+      $transport = new MockTransport([new HttpResponse(200, json_encode($inv), [])]);
+      $clients = new class($transport) implements ClientFactoryInterface {
+        public function __construct(private MockTransport $t) {}
+        public function configuration(string $e): array {
+          return ['project_id' => $e === 'live' ? 'prj_live' : 'prj_sbx', 'webhook_secret' => $e === 'live' ? 'whsec_live' : 'whsec_sbx'];
+        }
+        public function create(string $e): Client { return new Client(new ClientConfig('pk_test_1', 'sk_test_1', 'https://api.paymos.invalid'), $this->t); }
+      };
+      $events = new class($st) implements EventReservationInterface {
+        public function __construct(private $s) {}
+        public function remember($id, $ttl) { return !$this->s->isCommitted((string) $id); }
+        public function isCommitted($id) { return $this->s->isCommitted((string) $id); }
+        public function releaseAll(): void {}
+      };
+      $proc = new PaymentProcessor($st, $clients, $events);
+      $body = json_encode(['event_id' => 'evt_' . $label, 'event_type' => 'invoice.paid', 'version' => 1, 'occurred_at' => $now, 'data' => $inv]);
+      $sig = 't=' . $now . ',v1=' . hash_hmac('sha256', $now . '.' . $body, $secret);
+
+      audit_expect($proc->handle($body, $sig, $now) === 200, "$label webhook returns non-5xx HTTP 200");
+      audit_expect($st->payments === [], "$label webhook must never call complete()");
+      audit_expect(($st->records['1']['review'] ?? FALSE) === TRUE, "$label webhook flags review");
+      audit_expect(($st->records['1']['review_reason'] ?? '') === 'environment_mismatch', "$label records environment_mismatch reason");
+      audit_expect($st->notes === ['paymos_environment_mismatch'], "$label writes one environment_mismatch note");
+      audit_expect($st->isCommitted('evt_' . $label), "$label commits dedup to avoid retry storm");
+
+      // Reconciler must also block settlement and keep notes idempotent.
+      audit_expect($proc->reconcile($st->records['1']) === FALSE, "$label reconcile returns FALSE");
+      audit_expect($st->payments === [], "$label reconcile must never call complete()");
+      audit_expect($st->notes === ['paymos_environment_mismatch'], "$label reconcile does not duplicate mismatch note");
+    }
+  };
+
+  // Cross-environment isolation on Paymos::onReturn(): verify environment BEFORE isOrderPaidFresh().
+  $tests['env_isolation_paymos_on_return_blocks_mismatched_environment'] = static function (): void {
+    $session = new AuditSession();
+    $request = new Request(TRUE, 'https://shop.example.invalid', 'shop.example.invalid', '443', '', $session);
+    $stack = new RequestStack($request);
+    $clock = new AuditClock(1700000000);
+
+    // Case 1: Order is already paid from an earlier sandbox record, then gateway switches to live -> onReturn MUST reject!
+    $order = new AuditOrder('1', 'uuid-ret-env');
+    $order->paid = TRUE;
+    $paymos = new Paymos();
+    $paymos->setMode('live');
+    $order->gatewayEntity = new class($paymos) {
+      public function __construct(private Paymos $p) {}
+      public function id() { return 'paymos'; }
+      public function getPlugin(): Paymos { return $this->p; }
+    };
+    $paymentList = [];
+    $entities = new class($order, $paymentList) implements \Drupal\Core\Entity\EntityTypeManagerInterface {
+      public function __construct(public AuditOrder $order, public array &$payments) {}
+      public function getStorage($id) {
+        if ($id === 'commerce_payment') {
+          $payments = &$this->payments;
+          return new class($payments) {
+            public function __construct(private array &$payments) {}
+            public function loadByProperties(array $props): array { return $this->payments; }
+          };
+        }
+        return new class($this->order) {
+          public function __construct(private AuditOrder $o) {}
+          public function loadUnchanged($id) { return $this->o; }
+          public function load($id) { return $this->o; }
+        };
+      }
+    };
+    $bridge = new ReturnBridge($stack, $clock, $entities);
+    $bridge->remember($order, 'https://shop.example.invalid/checkout/1/payment/return', 'https://shop.example.invalid/checkout/1/payment/cancel');
+
+    $recordHolder = ['record' => [
+      'order_id' => '1', 'gateway_id' => 'paymos', 'environment' => 'sandbox',
+      'project_id' => 'prj_sbx', 'external_order_id' => 'ext_sbx', 'amount' => '100.00',
+      'currency' => 'USD', 'invoice_id' => 'inv_sbx', 'status' => 'paid', 'credited' => TRUE,
+    ]];
+    $store = new class($recordHolder) implements PaymentStoreInterface {
+      public function __construct(private array &$holder) {}
+      public function synchronized(string $id, callable $a) { return $a(); }
+      public function transaction(string $id, callable $a, bool $d = FALSE) { return $a(); }
+      public function snapshot(string $id): array { return []; }
+      public function load(string $id): ?array { return $this->holder['record']; }
+      public function byInvoice(string $i): ?array { return NULL; }
+      public function byPreviousInvoice(string $i): ?array { return NULL; }
+      public function save(array $r): void {}
+      public function saveHistory(array $r): void {}
+      public function isCommitted(string $e): bool { return FALSE; }
+      public function commitEvent(string $e): void {}
+      public function complete(array $r, array $i): void {}
+      public function note(string $o, string $c): void {}
+      public function pending(int $s, int $l): array { return []; }
+      public function markChecked(string $o, string $i = ''): void {}
+    };
+    foreach (['invoices' => $store, 'returnBridge' => $bridge, 'entityTypeManager' => $entities] as $prop => $val) {
+      $rp = new ReflectionProperty($paymos, $prop);
+      $rp->setValue($paymos, $val);
+    }
+
+    $rejectedSandboxRecord = FALSE;
+    try {
+      $paymos->onReturn($order, $request);
+    }
+    catch (PaymentGatewayException $e) {
+      $rejectedSandboxRecord = TRUE;
+    }
+    audit_expect($rejectedSandboxRecord, 'onReturn() MUST reject completing live checkout when order only has a sandbox record even if isPaid() is TRUE');
+    audit_expect($session->get('commerce_paymos.return') !== NULL, 'Rejected onReturn() must not clear ReturnBridge as completed');
+
+    // Case 2: No invoice record, only a completed native payment in 'test' mode while gateway is 'live' -> MUST reject!
+    $recordHolder['record'] = NULL;
+    $paymentList = [new class {
+      public function getState() { return new class { public function getId(): string { return 'completed'; } }; }
+      public function getPaymentGatewayMode(): string { return 'test'; }
+    }];
+    $rejectedNativeTestPayment = FALSE;
+    try {
+      $paymos->onReturn($order, $request);
+    }
+    catch (PaymentGatewayException $e) {
+      $rejectedNativeTestPayment = TRUE;
+    }
+    audit_expect($rejectedNativeTestPayment, 'onReturn() MUST reject when only a test-mode native payment exists under a live gateway');
+
+    // Case 3: Matching live record + live native payment under live gateway -> succeeds and clears ReturnBridge!
+    $recordHolder['record'] = [
+      'order_id' => '1', 'gateway_id' => 'paymos', 'environment' => 'live',
+      'project_id' => 'prj_live', 'external_order_id' => 'ext_live', 'amount' => '100.00',
+      'currency' => 'USD', 'invoice_id' => 'inv_live', 'status' => 'paid', 'credited' => TRUE,
+    ];
+    $paymentList = [new class {
+      public function getState() { return new class { public function getId(): string { return 'completed'; } }; }
+      public function getPaymentGatewayMode(): string { return 'live'; }
+    }];
+    $paymos->onReturn($order, $request);
+    audit_expect($session->get('commerce_paymos.return') === NULL, 'Matching live record + live payment completes onReturn() and clears ReturnBridge');
   };
 
   $failed = 0;

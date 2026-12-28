@@ -13,6 +13,7 @@ use Drupal\commerce_order\Entity\OrderInterface;
 use Drupal\commerce_payment\PaymentOrderUpdaterInterface;
 use Drupal\commerce_price\Price;
 use Paymos\Plugin\AmountGuard;
+use Paymos\Plugin\EnvironmentGuard;
 
 /** Database row locks and transactions remain authoritative if a lease expires. */
 final class InvoiceStore implements PaymentStoreInterface {
@@ -177,11 +178,81 @@ final class InvoiceStore implements PaymentStoreInterface {
         $items[] = $entry;
       }
     }
+    $gatewayField = $order->get('payment_gateway');
+    $gatewayId = (string) ($gatewayField->target_id ?? '');
+    $gatewayEntity = isset($gatewayField->entity) && is_object($gatewayField->entity) ? $gatewayField->entity : NULL;
+    $activeEnvironment = $this->activeEnvironment($gatewayId);
+    if ($activeEnvironment === '' && $gatewayEntity !== NULL) {
+      $activeEnvironment = $this->extractGatewayEnvironment($gatewayEntity);
+    }
     return ['order_id'=>(string)$order->id(), 'uuid'=>$order->uuid(),
-      'gateway_id'=>(string)$order->get('payment_gateway')->target_id,
+      'gateway_id'=>$gatewayId,
+      'active_environment'=>$activeEnvironment,
       'amount'=>$balance->getNumber(), 'currency'=>$balance->getCurrencyCode(),
       'paid'=>$order->isPaid(), 'cancelled'=>$order->getState()->getId()==='canceled',
       'items'=>$items];
+  }
+
+  /**
+   * Resolve the active environment ('sandbox'|'live'|'') of a Commerce
+   * PaymentGateway entity using EntityTypeManagerInterface. Fails closed ('')
+   * when the gateway is missing, disabled, or misconfigured.
+   */
+  public function activeEnvironment(string $gatewayId): string {
+    if ($gatewayId === '') {
+      return '';
+    }
+    try {
+      $storage = $this->entities->getStorage('commerce_payment_gateway');
+      if (!is_object($storage)) {
+        return '';
+      }
+      if (method_exists($storage, 'loadUnchanged')) {
+        $gateway = $storage->loadUnchanged($gatewayId);
+      }
+      elseif (method_exists($storage, 'load')) {
+        if (method_exists($storage, 'resetCache')) {
+          $storage->resetCache([$gatewayId]);
+        }
+        $gateway = $storage->load($gatewayId);
+      }
+      else {
+        return '';
+      }
+      return $this->extractGatewayEnvironment($gateway);
+    }
+    catch (\Throwable $e) {
+      return '';
+    }
+  }
+
+  private function extractGatewayEnvironment(mixed $gateway): string {
+    if (!is_object($gateway)) {
+      return '';
+    }
+    if (method_exists($gateway, 'status') && !$gateway->status()) {
+      return '';
+    }
+    if (!method_exists($gateway, 'getPlugin')) {
+      return '';
+    }
+    $plugin = $gateway->getPlugin();
+    if (!is_object($plugin)) {
+      return '';
+    }
+    if (method_exists($plugin, 'getEnvironment')) {
+      return EnvironmentGuard::normalize($plugin->getEnvironment());
+    }
+    if (method_exists($plugin, 'getMode')) {
+      $mode = strtolower(trim((string) $plugin->getMode()));
+      if ($mode === 'live') {
+        return EnvironmentGuard::LIVE;
+      }
+      if ($mode === 'test' || $mode === 'sandbox') {
+        return EnvironmentGuard::SANDBOX;
+      }
+    }
+    return '';
   }
 
   private static function normalizeOrderQuantity(mixed $rawQty): mixed {
