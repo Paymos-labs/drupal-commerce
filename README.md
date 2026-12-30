@@ -11,19 +11,19 @@ Accept payments through Paymos in Drupal Commerce. Version `1.0.0` is the first 
 
 Use Drupal `^10.3 || ^11` with Drupal Commerce `^3`. The module declares PHP `^8.1`; your Drupal version may require a newer PHP version, so follow the stricter requirement. Your store needs a public HTTPS address for the connection and payment notifications.
 
-The module uses the GPL-2.0-or-later license. Its PHP SDK dependency (`paymos/php-sdk`) uses the MIT license and requires version `^1.12.0` (`1.12.0` or newer compatible `1.x` release) for checkout `products[]` normalization via `Paymos\Plugin\InvoicePresentation::normalizeProducts`.
+The module uses the GPL-2.0-or-later license. Its PHP SDK dependency (`paymos/php-sdk`) uses the MIT license and requires version `^1.14.2` (`1.14.2` or newer compatible `1.x` release) for checkout `products[]` normalization via `Paymos\Plugin\InvoicePresentation::normalizeProducts`.
 
 ## Install the module
 
-Use Composer to install the stable release and resolve `paymos/php-sdk:^1.12.0`:
+Use Composer to install the stable release and resolve `paymos/php-sdk:^1.14.2`:
 
 ```sh
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-You can also install the separate manual ZIP package. Extract its `commerce_paymos` directory into your site's contributed modules directory. The manual package bundles `paymos/php-sdk` `1.12.0+` inside `vendor/` (`SdkBootstrap` loads it when `Paymos\Client` is not already autoloaded), so keep the bundled files together. Enable the Paymos module in Drupal after installing it.
+You can also install the separate manual ZIP package. Extract its `commerce_paymos` directory into your site's contributed modules directory. The manual package bundles `paymos/php-sdk` `1.14.2+` inside `vendor/` (`SdkBootstrap` loads it when `Paymos\Client` is not already autoloaded), so keep the bundled files together. Enable the Paymos module in Drupal after installing it.
 
-If a site uses the manual ZIP alongside an older `paymos/php-sdk` (< `1.12.0`) already loaded globally by another Composer package, Drupal's status check (`hook_requirements`) reports the incompatible SDK floor so you can upgrade to `paymos/php-sdk:^1.12.0`, while `CheckoutService` checks `method_exists(InvoicePresentation::class, 'normalizeProducts')` and safely falls back to an `amount-only` invoice payload rather than failing checkout.
+If a site uses the manual ZIP alongside an older `paymos/php-sdk` (< `1.14.2`) already loaded globally by another Composer package, Drupal's status check (`hook_requirements`) reports the incompatible SDK floor so you can upgrade to `paymos/php-sdk:^1.14.2`, while `CheckoutService` checks `method_exists(InvoicePresentation::class, 'normalizeProducts')` and safely falls back to an `amount-only` invoice payload rather than failing checkout.
 
 After updating the module, rebuild Drupal’s cache: `drush --uri=https://your-store.example cache:rebuild`.
 
@@ -43,7 +43,7 @@ When `Paymos\Plugin\InvoicePresentation::normalizeProducts` is available, `Check
 
 Across all **15** official Paymos CMS plugins (**14** store packages in `plugins/cms-store-catalog.json` plus `Odoo`):
 
-- All **14** commerce/billing CMS plugins transmit `products[]`: the **13** PHP plugins built on `Paymos\Plugin\InvoicePresentation::normalizeProducts` (`WooCommerce`, `Easy Digital Downloads`, `Drupal Commerce` on `paymos/php-sdk:^1.12.0`, `OpenCart`, `PrestaShop`, `WHMCS`, `CS-Cart`, `Magento 2`, `Shopware 6`, `HikaShop` `1.1.0` on `^1.11.0`, `Blesta`, `FOSSBilling`, and `Paymenter`) plus **Odoo** (`20.0.1.1.0`, sending `products` over the bundled Paymos Python SDK `1.x` (`>= 1.6.0`) via `client.request("POST", "/v1/invoices", payload)`).
+- All **14** commerce/billing CMS plugins transmit `products[]`: the **13** PHP plugins built on `Paymos\Plugin\InvoicePresentation::normalizeProducts` (`WooCommerce`, `Easy Digital Downloads`, `Drupal Commerce` on `paymos/php-sdk:^1.14.2`, `OpenCart`, `PrestaShop`, `WHMCS`, `CS-Cart`, `Magento 2`, `Shopware 6`, `HikaShop` `1.1.0` on `^1.14.2`, `Blesta`, `FOSSBilling`, and `Paymenter`) plus **Odoo** (`20.0.1.1.0`, sending `products` over the bundled Paymos Python SDK `1.x` (`>= 1.6.0`) via `client.request("POST", "/v1/invoices", payload)`).
 - Only the donation gateway **`givewp-paymos`** remains `amount-only`, because donations have no product cart.
 
 ## Keep payment checks running

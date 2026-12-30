@@ -25,9 +25,11 @@ final class SdkBootstrap {
     }
   }
 
-  /** Checks whether paymos/php-sdk >= 1.12.0 is available. */
+  /** Checks whether paymos/php-sdk >= 1.14.2 is available. */
   public static function isSupportedSdkLoaded(): bool {
-    return self::tryRegister() && interface_exists(\Paymos\Plugin\RefundCandidateStoreInterface::class);
+    return self::tryRegister()
+      && interface_exists(\Paymos\Plugin\RefundCandidateStoreInterface::class)
+      && class_exists(\Paymos\Plugin\EnvironmentGuard::class);
   }
 
   public static function deviceClient(): \Paymos\Connect\DeviceConnectClient {

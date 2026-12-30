@@ -46,21 +46,21 @@ function commerce_paymos_requirements(string $phase): array {
     $requirements['commerce_paymos_sdk'] = [
       'title' => $t('Paymos PHP SDK'),
       'value' => $t('Missing'),
-      'description' => $t('Install paymos/php-sdk (^1.12.0) via Composer or use the complete release ZIP package.'),
+      'description' => $t('Install paymos/php-sdk (^1.14.2) via Composer or use the complete release ZIP package.'),
       'severity' => $errorSeverity,
     ];
   }
-  elseif (!interface_exists(\Paymos\Plugin\RefundCandidateStoreInterface::class)) {
+  elseif (!interface_exists(\Paymos\Plugin\RefundCandidateStoreInterface::class) || !class_exists(\Paymos\Plugin\EnvironmentGuard::class)) {
     $version = defined(\Paymos\Version::class . '::VERSION') ? \Paymos\Version::VERSION : 'unknown';
     $requirements['commerce_paymos_sdk'] = [
       'title' => $t('Paymos PHP SDK'),
       'value' => $t('Incompatible (@version)', ['@version' => $version]),
-      'description' => $t('Paymos for Drupal Commerce requires paymos/php-sdk 1.12.0 or newer (RefundCandidateStoreInterface is missing).'),
+      'description' => $t('Paymos for Drupal Commerce requires paymos/php-sdk 1.14.2 or newer (RefundCandidateStoreInterface or EnvironmentGuard is missing).'),
       'severity' => $errorSeverity,
     ];
   }
   elseif ($phase === 'runtime') {
-    $version = defined(\Paymos\Version::class . '::VERSION') ? \Paymos\Version::VERSION : '1.12.0+';
+    $version = defined(\Paymos\Version::class . '::VERSION') ? \Paymos\Version::VERSION : '1.14.2+';
     $requirements['commerce_paymos_sdk'] = [
       'title' => $t('Paymos PHP SDK'),
       'value' => $version,

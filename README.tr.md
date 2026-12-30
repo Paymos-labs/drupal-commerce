@@ -11,19 +11,19 @@ Drupal Commerce mağazanızda Paymos üzerinden ödeme kabul edin. `1.0.0` sür�
 
 Drupal `^10.3 || ^11` ve Drupal Commerce `^3` kullanın. Modül PHP `^8.1` gereksinimi beyan eder; kullandığınız Drupal sürümü daha yeni bir PHP sürümü isteyebilir, bu nedenle daha katı gereksinime uyun. Mağazanızın bağlantı ve ödeme bildirimleri için herkese açık bir HTTPS adresine sahip olması gerekir.
 
-Modül GPL-2.0-or-later lisansını kullanır. PHP SDK bağımlılığı (`paymos/php-sdk`) MIT lisanslıdır ve ödeme adımında `Paymos\Plugin\InvoicePresentation::normalizeProducts` üzerinden `products[]` normalleştirmesi için `^1.12.0` (`1.12.0` veya uyumlu daha yeni bir `1.x` sürümü) gerektirir.
+Modül GPL-2.0-or-later lisansını kullanır. PHP SDK bağımlılığı (`paymos/php-sdk`) MIT lisanslıdır ve ödeme adımında `Paymos\Plugin\InvoicePresentation::normalizeProducts` üzerinden `products[]` normalleştirmesi için `^1.14.2` (`1.14.2` veya uyumlu daha yeni bir `1.x` sürümü) gerektirir.
 
 ## Modülü kurma
 
-Kararlı sürümü kurmak ve `paymos/php-sdk:^1.12.0` bağımlılığını çözmek için Composer kullanın:
+Kararlı sürümü kurmak ve `paymos/php-sdk:^1.14.2` bağımlılığını çözmek için Composer kullanın:
 
 ```sh
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-İsterseniz ayrı olarak sunulan manuel ZIP paketini de kurabilirsiniz. Paketteki `commerce_paymos` dizinini sitenizin katkılı modüller (`contributed modules`) dizinine çıkarın. Manuel paket, `vendor/` içinde `paymos/php-sdk` `1.12.0+` sürümünü barındırır (`Paymos\Client` zaten otomatik yüklenmemişse `SdkBootstrap` bunu yükler); bu yüzden paketle gelen dosyaları bir arada tutun. Kurulumdan sonra Drupal'da Paymos modülünü etkinleştirin.
+İsterseniz ayrı olarak sunulan manuel ZIP paketini de kurabilirsiniz. Paketteki `commerce_paymos` dizinini sitenizin katkılı modüller (`contributed modules`) dizinine çıkarın. Manuel paket, `vendor/` içinde `paymos/php-sdk` `1.14.2+` sürümünü barındırır (`Paymos\Client` zaten otomatik yüklenmemişse `SdkBootstrap` bunu yükler); bu yüzden paketle gelen dosyaları bir arada tutun. Kurulumdan sonra Drupal'da Paymos modülünü etkinleştirin.
 
-Bir site manuel ZIP paketini başka bir Composer paketi tarafından global olarak zaten yüklenmiş daha eski bir `paymos/php-sdk` (< `1.12.0`) sürümüyle birlikte kullanıyorsa, Drupal durum denetimi (`hook_requirements`) `paymos/php-sdk:^1.12.0` yükseltmesi için uyumsuz SDK sürümünü bildirir; `CheckoutService` ise `method_exists(InvoicePresentation::class, 'normalizeProducts')` kontrolünü yapar ve ödeme akışını bozmak yerine güvenli biçimde yalnızca tutar içeren (`amount-only`) fatura yüküne geri döner.
+Bir site manuel ZIP paketini başka bir Composer paketi tarafından global olarak zaten yüklenmiş daha eski bir `paymos/php-sdk` (< `1.14.2`) sürümüyle birlikte kullanıyorsa, Drupal durum denetimi (`hook_requirements`) `paymos/php-sdk:^1.14.2` yükseltmesi için uyumsuz SDK sürümünü bildirir; `CheckoutService` ise `method_exists(InvoicePresentation::class, 'normalizeProducts')` kontrolünü yapar ve ödeme akışını bozmak yerine güvenli biçimde yalnızca tutar içeren (`amount-only`) fatura yüküne geri döner.
 
 Modülü güncelledikten sonra Drupal önbelleğini yeniden oluşturun: `drush --uri=https://your-store.example cache:rebuild`.
 
@@ -43,7 +43,7 @@ Kimlik bilgileri şifrelenmiş Drupal state alanında saklanır. Şifreleme, Dru
 
 **15** resmî Paymos CMS eklentisinin genelinde (`plugins/cms-store-catalog.json` içindeki **14** mağaza paketi artı **Odoo**):
 
-- Tüm **14** e-ticaret ve faturalama CMS eklentisi `products[]` gönderir: `Paymos\Plugin\InvoicePresentation::normalizeProducts` üzerine kurulu **13** PHP eklentisi (`WooCommerce`, `Easy Digital Downloads`, `paymos/php-sdk:^1.12.0` üzerinde `Drupal Commerce`, `OpenCart`, `PrestaShop`, `WHMCS`, `CS-Cart`, `Magento 2`, `Shopware 6`, `^1.11.0` üzerinde `HikaShop` `1.1.0`, `Blesta`, `FOSSBilling` ve `Paymenter`) artı **Odoo** (`20.0.1.1.0`, gömülü Paymos Python SDK `1.x` (`>= 1.6.0`) üzerinden `client.request("POST", "/v1/invoices", payload)` ile `products` gönderir).
+- Tüm **14** e-ticaret ve faturalama CMS eklentisi `products[]` gönderir: `Paymos\Plugin\InvoicePresentation::normalizeProducts` üzerine kurulu **13** PHP eklentisi (`WooCommerce`, `Easy Digital Downloads`, `paymos/php-sdk:^1.14.2` üzerinde `Drupal Commerce`, `OpenCart`, `PrestaShop`, `WHMCS`, `CS-Cart`, `Magento 2`, `Shopware 6`, `^1.14.2` üzerinde `HikaShop` `1.1.0`, `Blesta`, `FOSSBilling` ve `Paymenter`) artı **Odoo** (`20.0.1.1.0`, gömülü Paymos Python SDK `1.x` (`>= 1.6.0`) üzerinden `client.request("POST", "/v1/invoices", payload)` ile `products` gönderir).
 - Yalnızca bağış ağ geçidi **`givewp-paymos`**, bağışlarda ürün sepeti olmadığı için `amount-only` olarak kalır.
 
 ## Ödeme kontrollerini çalışır durumda tutma

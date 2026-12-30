@@ -1131,7 +1131,8 @@ namespace {
         require_once ' . var_export($root . '/src/SdkBootstrap.php', TRUE) . ';
         require_once ' . var_export($root . '/commerce_paymos.install', TRUE) . ';
         $reqs = commerce_paymos_requirements("runtime");
-        if (!isset($reqs["commerce_paymos_sdk"]) || $reqs["commerce_paymos_sdk"]["severity"] !== 2 || !str_contains($reqs["commerce_paymos_sdk"]["description"], "1.12.0")) { exit(3); }
+        if (!isset($reqs["commerce_paymos_sdk"]) || $reqs["commerce_paymos_sdk"]["severity"] !== 2 || !str_contains($reqs["commerce_paymos_sdk"]["description"], "1.14.2")) { exit(3); }
+        if (\Drupal\commerce_paymos\SdkBootstrap::isSupportedSdkLoaded() !== FALSE) { exit(4); }
       }
     ';
     $proc2 = proc_open(escapeshellarg(PHP_BINARY), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes2);
@@ -1140,11 +1141,31 @@ namespace {
     $err2 = stream_get_contents($pipes2[2]); fclose($pipes2[2]);
     audit_expect(proc_close($proc2) === 0, "Old SDK subprocess failed: $out2 $err2");
 
-    // Current SDK (1.12.0+) -> hook_requirements('runtime') reports OK (0).
+    // Subprocess with preloaded 1.12.0 SDK (has RefundCandidateStoreInterface, lacks EnvironmentGuard) -> reports ERROR.
+    $codeNoGuard = '<?php declare(strict_types=1);
+      namespace Paymos { class Client {} class Version { public const VERSION = "1.12.0"; } }
+      namespace Paymos\Plugin { interface RefundCandidateStoreInterface {} }
+      namespace {
+        require_once ' . var_export($root . '/src/SdkBootstrap.php', TRUE) . ';
+        require_once ' . var_export($root . '/commerce_paymos.install', TRUE) . ';
+        $reqs = commerce_paymos_requirements("runtime");
+        if (!isset($reqs["commerce_paymos_sdk"]) || $reqs["commerce_paymos_sdk"]["severity"] !== 2 || !str_contains($reqs["commerce_paymos_sdk"]["description"], "1.14.2")) { exit(5); }
+        if (\Drupal\commerce_paymos\SdkBootstrap::isSupportedSdkLoaded() !== FALSE) { exit(6); }
+      }
+    ';
+    $proc3 = proc_open(escapeshellarg(PHP_BINARY), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes3);
+    fwrite($pipes3[0], $codeNoGuard); fclose($pipes3[0]);
+    $out3 = stream_get_contents($pipes3[1]); fclose($pipes3[1]);
+    $err3 = stream_get_contents($pipes3[2]); fclose($pipes3[2]);
+    audit_expect(proc_close($proc3) === 0, "SDK missing EnvironmentGuard subprocess failed: $out3 $err3");
+
+    // Current SDK (1.14.2+) -> hook_requirements('runtime') reports OK (0).
     require_once $root . '/commerce_paymos.install';
     $okReqs = commerce_paymos_requirements('runtime');
     audit_expect(isset($okReqs['commerce_paymos_sdk']) && $okReqs['commerce_paymos_sdk']['severity'] === 0,
       'Current SDK passes hook_requirements runtime check');
+    audit_expect(\Drupal\commerce_paymos\SdkBootstrap::isSupportedSdkLoaded() === TRUE,
+      'Current SDK passes SdkBootstrap::isSupportedSdkLoaded()');
   };
 
   // Bug #20: UninstallValidator does not lock in permanently on terminal/sandbox refunds or stale/canceled/deleted drafts.
@@ -1269,11 +1290,11 @@ namespace {
       }
     }
 
-    // Bug #27: All 6 README*.md reference paymos/php-sdk 1.12.0+ (not stale 1.11.0 for Drupal's manual ZIP).
+    // Bug #27: All 6 README*.md reference paymos/php-sdk 1.14.2+ (not stale 1.11.0/1.12.0 for Drupal's manual ZIP).
     foreach (['README.md', 'README.de.md', 'README.es.md', 'README.ru.md', 'README.tr.md', 'README.zh-CN.md'] as $readme) {
       $content = (string) file_get_contents($root . '/' . $readme);
-      audit_expect(str_contains($content, '1.12.0+'), "$readme must document bundled paymos/php-sdk 1.12.0+");
-      audit_expect(!preg_match('/vendor\/.*1\.11\.0|1\.11\.0.*vendor\//', $content), "$readme still claims manual ZIP bundles 1.11.0");
+      audit_expect(str_contains($content, '1.14.2+'), "$readme must document bundled paymos/php-sdk 1.14.2+");
+      audit_expect(!preg_match('/vendor\/.*1\.1[12]\.0|1\.1[12]\.0.*vendor\//', $content), "$readme still claims manual ZIP bundles 1.11.0/1.12.0");
     }
   };
 

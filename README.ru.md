@@ -11,19 +11,19 @@
 
 Нужны Drupal `^10.3 || ^11` и Drupal Commerce `^3`. Модуль требует PHP `^8.1`, но ваша версия Drupal может требовать более свежий PHP — ориентируйтесь на более строгое ограничение. Магазину нужен публичный HTTPS-адрес для подключения и приёма платёжных уведомлений.
 
-Модуль распространяется под лицензией GPL-2.0-or-later. Его зависимость `paymos/php-sdk` выходит под лицензией MIT и требует версию `^1.12.0` (`1.12.0` или более новый совместимый релиз ветки `1.x`), чтобы передавать нормализованный массив `products[]` на чекауте через `Paymos\Plugin\InvoicePresentation::normalizeProducts`.
+Модуль распространяется под лицензией GPL-2.0-or-later. Его зависимость `paymos/php-sdk` выходит под лицензией MIT и требует версию `^1.14.2` (`1.14.2` или более новый совместимый релиз ветки `1.x`), чтобы передавать нормализованный массив `products[]` на чекауте через `Paymos\Plugin\InvoicePresentation::normalizeProducts`.
 
 ## Установка модуля
 
-Установите стабильный релиз через Composer, чтобы автоматически подтянуть `paymos/php-sdk:^1.12.0`:
+Установите стабильный релиз через Composer, чтобы автоматически подтянуть `paymos/php-sdk:^1.14.2`:
 
 ```sh
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-Можно поставить и отдельный ZIP-архив для ручной установки: распакуйте каталог `commerce_paymos` в папку дополнительных модулей сайта (contributed modules). Архив уже содержит `paymos/php-sdk` `1.12.0+` в каталоге `vendor/` (`SdkBootstrap` подключит его, если класс `Paymos\Client` ещё не загружен автозагрузчиком), поэтому не разделяйте встроенные файлы. После установки включите модуль Paymos в Drupal.
+Можно поставить и отдельный ZIP-архив для ручной установки: распакуйте каталог `commerce_paymos` в папку дополнительных модулей сайта (contributed modules). Архив уже содержит `paymos/php-sdk` `1.14.2+` в каталоге `vendor/` (`SdkBootstrap` подключит его, если класс `Paymos\Client` ещё не загружен автозагрузчиком), поэтому не разделяйте встроенные файлы. После установки включите модуль Paymos в Drupal.
 
-Если на сайте вместе с ручным ZIP-архивом уже глобально загружена более старая версия `paymos/php-sdk` (< `1.12.0`) из другого Composer-пакета, проверка статуса Drupal (`hook_requirements`) сообщит о несовместимой версии SDK для обновления до `paymos/php-sdk:^1.12.0`, а `CheckoutService` проверит `method_exists(InvoicePresentation::class, 'normalizeProducts')` и без сбоя переключится на счёт только с суммой (`amount-only`), не ломая оформление заказа.
+Если на сайте вместе с ручным ZIP-архивом уже глобально загружена более старая версия `paymos/php-sdk` (< `1.14.2`) из другого Composer-пакета, проверка статуса Drupal (`hook_requirements`) сообщит о несовместимой версии SDK для обновления до `paymos/php-sdk:^1.14.2`, а `CheckoutService` проверит `method_exists(InvoicePresentation::class, 'normalizeProducts')` и без сбоя переключится на счёт только с суммой (`amount-only`), не ломая оформление заказа.
 
 После обновления модуля сбросьте кэш Drupal: `drush --uri=https://your-store.example cache:rebuild`.
 
@@ -43,7 +43,7 @@ composer require 'drupal/commerce_paymos:^1.0'
 
 Во всём каталоге из **15** официальных CMS-плагинов Paymos (**14** пакетных плагинов в `plugins/cms-store-catalog.json` и **Odoo**):
 
-- Все **14** товарных и биллинговых CMS-плагинов передают `products[]`: **13** PHP-плагинов на базе `Paymos\Plugin\InvoicePresentation::normalizeProducts` (`WooCommerce`, `Easy Digital Downloads`, `Drupal Commerce` на `paymos/php-sdk:^1.12.0`, `OpenCart`, `PrestaShop`, `WHMCS`, `CS-Cart`, `Magento 2`, `Shopware 6`, `HikaShop` `1.1.0` на `^1.11.0`, `Blesta`, `FOSSBilling` и `Paymenter`) плюс **Odoo** (`20.0.1.1.0`, который передаёт `products` через встроенный Paymos Python SDK `1.x` (`>= 1.6.0`) вызовом `client.request("POST", "/v1/invoices", payload)`).
+- Все **14** товарных и биллинговых CMS-плагинов передают `products[]`: **13** PHP-плагинов на базе `Paymos\Plugin\InvoicePresentation::normalizeProducts` (`WooCommerce`, `Easy Digital Downloads`, `Drupal Commerce` на `paymos/php-sdk:^1.14.2`, `OpenCart`, `PrestaShop`, `WHMCS`, `CS-Cart`, `Magento 2`, `Shopware 6`, `HikaShop` `1.1.0` на `^1.14.2`, `Blesta`, `FOSSBilling` и `Paymenter`) плюс **Odoo** (`20.0.1.1.0`, который передаёт `products` через встроенный Paymos Python SDK `1.x` (`>= 1.6.0`) вызовом `client.request("POST", "/v1/invoices", payload)`).
 - Только шлюз пожертвований **`givewp-paymos`** работает в режиме `amount-only`, потому что у пожертвований нет корзины товаров.
 
 ## Регулярные проверки платежей

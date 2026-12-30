@@ -11,19 +11,19 @@ Acepte pagos a través de Paymos en Drupal Commerce. La versión `1.0.0` es el p
 
 Utilice Drupal `^10.3 || ^11` con Drupal Commerce `^3`. El módulo declara PHP `^8.1`; su versión de Drupal puede requerir una versión de PHP más reciente, así que aplique el requisito más estricto. Su tienda necesita una dirección HTTPS pública para la conexión y las notificaciones de pago.
 
-El módulo utiliza la licencia GPL-2.0-or-later. Su dependencia del SDK de PHP (`paymos/php-sdk`) utiliza la licencia MIT y requiere la versión `^1.12.0` (`1.12.0` o una versión compatible más reciente de `1.x`) para normalizar `products[]` en el checkout mediante `Paymos\Plugin\InvoicePresentation::normalizeProducts`.
+El módulo utiliza la licencia GPL-2.0-or-later. Su dependencia del SDK de PHP (`paymos/php-sdk`) utiliza la licencia MIT y requiere la versión `^1.14.2` (`1.14.2` o una versión compatible más reciente de `1.x`) para normalizar `products[]` en el checkout mediante `Paymos\Plugin\InvoicePresentation::normalizeProducts`.
 
 ## Instalar el módulo
 
-Utilice Composer para instalar la versión estable y resolver `paymos/php-sdk:^1.12.0`:
+Utilice Composer para instalar la versión estable y resolver `paymos/php-sdk:^1.14.2`:
 
 ```sh
 composer require 'drupal/commerce_paymos:^1.0'
 ```
 
-También puede instalar el paquete ZIP manual independiente. Extraiga su directorio `commerce_paymos` dentro del directorio de módulos contribuidos de su sitio. El paquete manual incluye `paymos/php-sdk` `1.12.0+` dentro de `vendor/` (`SdkBootstrap` lo carga cuando `Paymos\Client` aún no está en el autoloader), por lo que debe mantener juntos los archivos incluidos. Habilite el módulo Paymos en Drupal después de instalarlo.
+También puede instalar el paquete ZIP manual independiente. Extraiga su directorio `commerce_paymos` dentro del directorio de módulos contribuidos de su sitio. El paquete manual incluye `paymos/php-sdk` `1.14.2+` dentro de `vendor/` (`SdkBootstrap` lo carga cuando `Paymos\Client` aún no está en el autoloader), por lo que debe mantener juntos los archivos incluidos. Habilite el módulo Paymos en Drupal después de instalarlo.
 
-Si un sitio utiliza el ZIP manual junto con una versión anterior de `paymos/php-sdk` (< `1.12.0`) ya cargada globalmente por otro paquete de Composer, la comprobación de estado de Drupal (`hook_requirements`) informa la versión incompatible para actualizar a `paymos/php-sdk:^1.12.0`, mientras `CheckoutService` comprueba `method_exists(InvoicePresentation::class, 'normalizeProducts')` y recurre de forma segura a un payload de factura `amount-only` en lugar de hacer fallar el checkout.
+Si un sitio utiliza el ZIP manual junto con una versión anterior de `paymos/php-sdk` (< `1.14.2`) ya cargada globalmente por otro paquete de Composer, la comprobación de estado de Drupal (`hook_requirements`) informa la versión incompatible para actualizar a `paymos/php-sdk:^1.14.2`, mientras `CheckoutService` comprueba `method_exists(InvoicePresentation::class, 'normalizeProducts')` y recurre de forma segura a un payload de factura `amount-only` en lugar de hacer fallar el checkout.
 
 Después de actualizar el módulo, reconstruya la caché de Drupal: `drush --uri=https://your-store.example cache:rebuild`.
 
@@ -43,7 +43,7 @@ Cuando `Paymos\Plugin\InvoicePresentation::normalizeProducts` está disponible, 
 
 En los **15** plugins CMS oficiales de Paymos (**14** paquetes en `plugins/cms-store-catalog.json` más `Odoo`):
 
-- Los **14** plugins CMS de comercio y facturación transmiten `products[]`: los **13** plugins PHP basados en `Paymos\Plugin\InvoicePresentation::normalizeProducts` (`WooCommerce`, `Easy Digital Downloads`, `Drupal Commerce` con `paymos/php-sdk:^1.12.0`, `OpenCart`, `PrestaShop`, `WHMCS`, `CS-Cart`, `Magento 2`, `Shopware 6`, `HikaShop` `1.1.0` con `^1.11.0`, `Blesta`, `FOSSBilling` y `Paymenter`) además de **Odoo** (`20.0.1.1.0`, que envía `products` mediante el SDK de Python de Paymos incluido `1.x` (`>= 1.6.0`) a través de `client.request("POST", "/v1/invoices", payload)`).
+- Los **14** plugins CMS de comercio y facturación transmiten `products[]`: los **13** plugins PHP basados en `Paymos\Plugin\InvoicePresentation::normalizeProducts` (`WooCommerce`, `Easy Digital Downloads`, `Drupal Commerce` con `paymos/php-sdk:^1.14.2`, `OpenCart`, `PrestaShop`, `WHMCS`, `CS-Cart`, `Magento 2`, `Shopware 6`, `HikaShop` `1.1.0` con `^1.14.2`, `Blesta`, `FOSSBilling` y `Paymenter`) además de **Odoo** (`20.0.1.1.0`, que envía `products` mediante el SDK de Python de Paymos incluido `1.x` (`>= 1.6.0`) a través de `client.request("POST", "/v1/invoices", payload)`).
 - Únicamente la pasarela de donaciones **`givewp-paymos`** permanece como `amount-only`, porque las donaciones no tienen carrito de productos.
 
 ## Mantener activas las comprobaciones de pago
