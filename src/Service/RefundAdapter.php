@@ -156,7 +156,7 @@ final class RefundAdapter implements NativeRefundProjectorInterface {
     });
   }
   /** Signature verification happens in PaymentProcessor; event money is never evidence. */
-  public function callback(array $data, string $environment): void {
+  public function callback(array $data, string $environment): bool {
     foreach (['withdrawal_id','invoice_id','project_id','mode','external_order_id'] as $field) {
       if (!isset($data[$field]) || !is_string($data[$field]) || $data[$field] === '') { throw new \RuntimeException('refund_callback_scope_missing'); }
     }
@@ -164,16 +164,21 @@ final class RefundAdapter implements NativeRefundProjectorInterface {
     $intent = $this->store->findByExternalId($data['external_order_id']);
     $bound = $this->store->findByWithdrawalId($data['withdrawal_id']);
     if ($intent === NULL) { $intent = $bound; }
-    if ($intent === NULL) { $this->observeUnbound($data,$environment); return; }
+    if ($intent === NULL) { return $this->observeUnbound($data,$environment,TRUE); }
     if ($intent->invoiceId() !== $data['invoice_id'] || $intent->projectId() !== $data['project_id']
       || $intent->environment() !== $environment || $intent->mode() !== $data['mode'] || $intent->externalOrderId() !== $data['external_order_id']
       || ($intent->withdrawalId() !== NULL && $intent->withdrawalId() !== $data['withdrawal_id'])
       || ($bound !== NULL && $bound->operationId() !== $intent->operationId())) { throw new \RuntimeException('refund_callback_scope_conflict'); }
     $this->reconcile($intent->operationId());
+    return TRUE;
   }
-  private function observeUnbound(array $data, string $environment): void {
+  private function observeUnbound(array $data, string $environment, bool $ignoreMissingPayment = FALSE): bool {
     $this->store->assertHttpAllowed();
-    $key = $this->native->paymentForInvoice($data['invoice_id']);
+    $key = $this->native->findPaymentForInvoice($data['invoice_id']);
+    if ($key === NULL) {
+      if ($ignoreMissingPayment) { return FALSE; }
+      throw new \RuntimeException('refund_native_mapping_conflict');
+    }
     $this->store->withPaymentLock($key,function () use ($data,$environment,$key) {
       $snapshot = $this->native->mapping($key); $this->connection($environment,$snapshot['project_id']);
       if ($snapshot['environment'] !== $environment || $snapshot['project_id'] !== $data['project_id']) { throw new \RuntimeException('refund_callback_scope_conflict'); }
@@ -184,6 +189,7 @@ final class RefundAdapter implements NativeRefundProjectorInterface {
         || $verified->mode() !== $data['mode'] || $verified->externalOrderId() !== $data['external_order_id']) { throw new \RuntimeException('refund_callback_scope_conflict'); }
       $this->store->transaction(function () use ($key,$verified) { $this->native->observeExternal($key,$verified); });
     });
+    return TRUE;
   }
   public function run(int $limit = 100): int {
     $now = $this->store->now();

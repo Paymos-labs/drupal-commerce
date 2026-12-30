@@ -55,7 +55,12 @@ final class PaymentProcessor {
     catch (EventInProgressException|PaymentBusyException $e) { return 409; }
     catch (\InvalidArgumentException|\JsonException $e) { return 400; }
     catch (\RuntimeException $e) {
-      if (str_starts_with($e->getMessage(), 'Webhook ')) { return 400; }
+      $message = $e->getMessage();
+      if (str_starts_with($message, 'Webhook ')
+        || str_starts_with($message, 'refund_callback_scope_')
+        || str_starts_with($message, 'refund_native_mapping_')) {
+        return 400;
+      }
       return 500;
     }
     catch (\Throwable $e) { return 500; }

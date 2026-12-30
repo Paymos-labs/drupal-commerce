@@ -608,6 +608,132 @@ $refundTests['bug1198_external_observation_failure_defers_instead_of_starving_ba
     'Failed external refund observation must defer so healthy observations behind it are not starved.');
 };
 
+$refundTests['r5_a7_09_foreign_invoice_refund_webhook_commits_200_and_scope_errors_map_to_400'] = static function () {
+  list($adapter, $store, $provider, $entities, $clients, $db, $clock, $native) = refundFixture();
+  refundExpect($native->findPaymentForInvoice('inv_fixture') === '1', 'Known invoice resolves local payment key');
+  refundExpect($native->findPaymentForInvoice('inv_foreign_other_store') === NULL, 'Unknown foreign invoice returns NULL');
+
+  $committedEvents = [];
+  $invoiceStore = new class($committedEvents) implements PaymentStoreInterface {
+    public $committed;
+    public function __construct(&$committed) { $this->committed = &$committed; }
+    public function byInvoice(string $id): ?array { return NULL; }
+    public function byPreviousInvoice(string $id): ?array { return NULL; }
+    public function synchronized(string $id, callable $action) { return $action(); }
+    public function transaction(string $id, callable $action, bool $durable = FALSE) { return $action(); }
+    public function snapshot(string $id): array { return []; }
+    public function load(string $id): ?array { return NULL; }
+    public function save(array $record): void {}
+    public function saveHistory(array $record): void {}
+    public function isCommitted(string $id): bool { return isset($this->committed[$id]); }
+    public function commitEvent(string $id): void { $this->committed[$id] = TRUE; }
+    public function complete(array $record, array $invoice): void {}
+    public function note(string $id, string $code): void {}
+    public function pending(int $since, int $limit): array { return []; }
+    public function markChecked(string $id, string $invoiceId = ''): void {}
+  };
+  $events = new class($committedEvents) implements \Drupal\commerce_paymos\Service\EventReservationInterface {
+    public $committed;
+    public function __construct(&$committed) { $this->committed = &$committed; }
+    public function remember($id, $ttl) { return !isset($this->committed[$id]); }
+    public function isCommitted($id) { return isset($this->committed[$id]); }
+    public function releaseAll(): void {}
+  };
+  $processor = new \Drupal\commerce_paymos\Service\PaymentProcessor($invoiceStore, $clients, $events, $adapter);
+
+  $now = time();
+  $sign = static function (array $payload) use ($now): array {
+    $body = json_encode($payload, JSON_THROW_ON_ERROR);
+    return [$body, 't=' . $now . ',v1=' . hash_hmac('sha256', $now . '.' . $body, 'whsec_fixture')];
+  };
+
+  // 1. Unknown foreign invoice_id on withdrawal.completed -> commits dedup and returns HTTP 200 with 0 API calls
+  [$foreignBody, $foreignSig] = $sign([
+    'event_id' => 'evt_drupal_foreign_001',
+    'event_type' => 'withdrawal.completed',
+    'version' => 1,
+    'occurred_at' => $now,
+    'data' => [
+      'withdrawal_id' => 'wd_foreign_001',
+      'invoice_id' => 'inv_foreign_other_store',
+      'project_id' => 'prj_fixture',
+      'is_test' => TRUE,
+      'mode' => 'full',
+      'external_order_id' => 'other-store-refund-1',
+    ],
+  ]);
+  refundExpect($processor->handle($foreignBody, $foreignSig, $now) === 200, 'R5-A7-09: unknown foreign invoice refund webhook must return 200');
+  refundExpect(isset($committedEvents['evt_drupal_foreign_001']), 'R5-A7-09: foreign refund event must be committed');
+  refundExpect($provider->requests === [], 'R5-A7-09: foreign refund webhook must issue 0 API requests');
+
+  // 2. Scope missing & scope conflict (wrong is_test / wrong project_id) map to HTTP 400 (NOT 500)
+  [$missingModeBody, $missingModeSig] = $sign([
+    'event_id' => 'evt_drupal_scope_missing',
+    'event_type' => 'withdrawal.completed',
+    'version' => 1,
+    'occurred_at' => $now,
+    'data' => [
+      'withdrawal_id' => 'wd_scope_1',
+      'invoice_id' => 'inv_fixture',
+      'project_id' => 'prj_fixture',
+      'is_test' => TRUE,
+      'external_order_id' => 'ext-scope-1',
+    ],
+  ]);
+  refundExpect($processor->handle($missingModeBody, $missingModeSig, $now) === 400, 'R5-A7-09: refund_callback_scope_missing must map to HTTP 400');
+
+  [$wrongEnvBody, $wrongEnvSig] = $sign([
+    'event_id' => 'evt_drupal_scope_conflict_env',
+    'event_type' => 'withdrawal.completed',
+    'version' => 1,
+    'occurred_at' => $now,
+    'data' => [
+      'withdrawal_id' => 'wd_scope_2',
+      'invoice_id' => 'inv_fixture',
+      'project_id' => 'prj_fixture',
+      'is_test' => FALSE,
+      'mode' => 'full',
+      'external_order_id' => 'ext-scope-2',
+    ],
+  ]);
+  refundExpect($processor->handle($wrongEnvBody, $wrongEnvSig, $now) === 400, 'R5-A7-09: refund_callback_scope_conflict (is_test) must map to HTTP 400');
+
+  [$wrongProjBody, $wrongProjSig] = $sign([
+    'event_id' => 'evt_drupal_scope_conflict_proj',
+    'event_type' => 'withdrawal.completed',
+    'version' => 1,
+    'occurred_at' => $now,
+    'data' => [
+      'withdrawal_id' => 'wd_scope_3',
+      'invoice_id' => 'inv_fixture',
+      'project_id' => 'prj_other',
+      'is_test' => TRUE,
+      'mode' => 'full',
+      'external_order_id' => 'ext-scope-3',
+    ],
+  ]);
+  refundExpect($processor->handle($wrongProjBody, $wrongProjSig, $now) === 400, 'R5-A7-09: refund_callback_scope_conflict (project_id) must map to HTTP 400');
+
+  // 3. Ambiguous duplicate local payments for the same remote_id (refund_native_mapping_conflict) maps to HTTP 400
+  $entities->payments['2'] = new \PaymosDrupalRefundTest\Payment();
+  [$dupMappingBody, $dupMappingSig] = $sign([
+    'event_id' => 'evt_drupal_mapping_conflict',
+    'event_type' => 'withdrawal.completed',
+    'version' => 1,
+    'occurred_at' => $now,
+    'data' => [
+      'withdrawal_id' => 'wd_dup_map',
+      'invoice_id' => 'inv_fixture',
+      'project_id' => 'prj_fixture',
+      'is_test' => TRUE,
+      'mode' => 'full',
+      'external_order_id' => 'ext-dup-map',
+    ],
+  ]);
+  refundExpect($processor->handle($dupMappingBody, $dupMappingSig, $now) === 400, 'R5-A7-09: refund_native_mapping_conflict must map to HTTP 400');
+  refundExpect($provider->requests === [], 'R5-A7-09: rejected scope/mapping webhooks must issue 0 API requests');
+};
+
 $failed = 0;
 foreach ($refundTests as $name => $test) {
   try { $test(); echo "PASS $name\n"; }

@@ -202,10 +202,22 @@ final class RefundNativeGateway {
     return $minor;
   }
 
-  public function paymentForInvoice(string $invoiceId): string {
+  public function findPaymentForInvoice(string $invoiceId): ?string {
     $payments = $this->entities->getStorage('commerce_payment')->loadByProperties(['remote_id'=>$invoiceId]);
-    if (count($payments) !== 1) { throw new \RuntimeException('refund_native_mapping_conflict'); }
-    $payment = reset($payments); return (string)$payment->id();
+    $matches = [];
+    foreach ($payments as $payment) {
+      if (!method_exists($payment, 'getRemoteId') || (string)$payment->getRemoteId() === $invoiceId) {
+        $matches[] = $payment;
+      }
+    }
+    if (count($matches) === 0) { return NULL; }
+    if (count($matches) !== 1) { throw new \RuntimeException('refund_native_mapping_conflict'); }
+    $payment = reset($matches); return (string)$payment->id();
+  }
+  public function paymentForInvoice(string $invoiceId): string {
+    $key = $this->findPaymentForInvoice($invoiceId);
+    if ($key === NULL) { throw new \RuntimeException('refund_native_mapping_conflict'); }
+    return $key;
   }
   public function mapping(string $key): array {
     $payment = $this->payment($key); $record = $this->invoices->byInvoice((string)$payment->getRemoteId());
